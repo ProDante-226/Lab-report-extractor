@@ -1,0 +1,11 @@
+customtkinter
+opencv-python
+easyocr
+PyMuPDF
+Pillow
+reportlab
+arabic-reshaper
+python-bidi
+pywin32
+torch
+torchvision
