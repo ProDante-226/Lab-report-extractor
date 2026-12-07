@@ -1,0 +1,264 @@
+{
+  "active_template": "غازات الدم (ABG)",
+  "templates": {
+    "صورة الدم الكاملة (CBC)": [
+      {
+        "name": "RBCs",
+        "ref": "3.80 - 4.80",
+        "unit": "10^6/uL"
+      },
+      {
+        "name": "Hemoglobin (Hb) (EDTA)",
+        "ref": "12.0 - 15.0",
+        "unit": "g/dL"
+      },
+      {
+        "name": "Hct",
+        "ref": "36.0 - 46.0",
+        "unit": "%"
+      },
+      {
+        "name": "MCV",
+        "ref": "83.0 - 91.0",
+        "unit": "fL"
+      },
+      {
+        "name": "MCH",
+        "ref": "27.0 - 32.0",
+        "unit": "pg"
+      },
+      {
+        "name": "MCHC",
+        "ref": "31.5 - 34.5",
+        "unit": "g/dL"
+      },
+      {
+        "name": "RDW-CV",
+        "ref": "11.6 - 14.0",
+        "unit": "%"
+      },
+      {
+        "name": "TLC (EDTA)",
+        "ref": "4.0 - 11.0",
+        "unit": "10^3/uL"
+      },
+      {
+        "name": "Platelets (PLT) (EDTA)",
+        "ref": "150.000 - 400.000",
+        "unit": "/cmm"
+      },
+      {
+        "name": "Neutrophils%",
+        "ref": "40.00 - 80",
+        "unit": "%"
+      },
+      {
+        "name": "Lymphocytes%",
+        "ref": "20.00 - 40",
+        "unit": "%"
+      },
+      {
+        "name": "Eosinophils%",
+        "ref": "1.00 - 6.0",
+        "unit": "%"
+      },
+      {
+        "name": "Basophils%",
+        "ref": "1.00 - 2.0",
+        "unit": "%"
+      },
+      {
+        "name": "Monocyte%",
+        "ref": "2.00 - 10.0",
+        "unit": "%"
+      },
+      {
+        "name": "Neutrophils#",
+        "ref": "2.00 - 7.00",
+        "unit": "x10^3/ul"
+      },
+      {
+        "name": "Lymphocytes#",
+        "ref": "1.00 - 3.00",
+        "unit": "x10^3/ul"
+      },
+      {
+        "name": "Eosinophils#",
+        "ref": "0.02 - 0.50",
+        "unit": "x10^3/ul"
+      },
+      {
+        "name": "Basophils#",
+        "ref": "0.02 - 0.10",
+        "unit": "x10^3/ul"
+      },
+      {
+        "name": "Monocyte#",
+        "ref": "0.20 - 1.00",
+        "unit": "x10^3/ul"
+      }
+    ],
+    "كيمياء الدم (Chemistry)": [
+      {
+        "name": "ALT (Serum)",
+        "ref": "Up to 50",
+        "unit": "U/L"
+      },
+      {
+        "name": "AST (Serum)",
+        "ref": "Up to 40",
+        "unit": "U/L"
+      },
+      {
+        "name": "Albumin(Serum)",
+        "ref": "3.5 - 5.0",
+        "unit": "g/dl"
+      },
+      {
+        "name": "Creatinine (Serum)",
+        "ref": "0.60 - 1.40",
+        "unit": "mg/dL"
+      },
+      {
+        "name": "Sodium (Na+)(Serum)",
+        "ref": "136.0 - 148.0",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "Potassium(K+)(Serum)",
+        "ref": "3.5 - 5.2",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "Calcium (Total) (Serum)",
+        "ref": "8.00 - 10.20",
+        "unit": "mg/dL"
+      },
+      {
+        "name": "CalciumIonized(Ca++)(Serum)",
+        "ref": "1.10 - 1.30",
+        "unit": "mmol/l"
+      },
+      {
+        "name": "Uric Acid(Serum)",
+        "ref": "2.6 - 6.0",
+        "unit": "mg/dL"
+      },
+      {
+        "name": "Urea(Serum)",
+        "ref": "14.0 - 50.0",
+        "unit": "mg/dL"
+      },
+      {
+        "name": "Bilirubin Total (Serum)",
+        "ref": "0.10 - 1.20",
+        "unit": "mg/dL"
+      },
+      {
+        "name": "Bilirubin Direct (Serum)",
+        "ref": "Up to 0.30",
+        "unit": "mg/dL"
+      }
+    ],
+    "غازات الدم (ABG)": [
+      {
+        "name": "pH",
+        "ref": "7.35 - 7.45",
+        "unit": ""
+      },
+      {
+        "name": "pCO2",
+        "ref": "35.0 - 45.0",
+        "unit": "mmHg"
+      },
+      {
+        "name": "sO2",
+        "ref": "Equal or more than 95",
+        "unit": "%"
+      },
+      {
+        "name": "Ca (Ionized)",
+        "ref": "dd",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "Potassium (K+)",
+        "ref": "",
+        "unit": ""
+      },
+      {
+        "name": "Hct",
+        "ref": "",
+        "unit": "%"
+      },
+      {
+        "name": "cHCO3- ABG",
+        "ref": "23.0 - 26.0",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "ctCO2",
+        "ref": "",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "Base deficit",
+        "ref": "",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "BE (ecf)",
+        "ref": "",
+        "unit": "mmol/L"
+      },
+      {
+        "name": "pO2",
+        "ref": "80.0 - 105.0",
+        "unit": "mmHg"
+      },
+      {
+        "name": "Hemoglobin",
+        "ref": "",
+        "unit": "g/dL"
+      },
+      {
+        "name": "GLU",
+        "ref": "",
+        "unit": "mg/dL"
+      },
+      {
+        "name": "Lac",
+        "ref": "",
+        "unit": ""
+      }
+    ],
+    "السيولة (Coagulation)": [
+      {
+        "name": "Control",
+        "ref": "",
+        "unit": "Sec"
+      },
+      {
+        "name": "Prothrombin Time",
+        "ref": "10.0 - 14.3",
+        "unit": "Sec"
+      },
+      {
+        "name": "Prothrombin Concentration",
+        "ref": "70 - 120",
+        "unit": "%"
+      },
+      {
+        "name": "INR",
+        "ref": "Therapeutic Range 1.3",
+        "unit": ""
+      },
+      {
+        "name": "PTT",
+        "ref": "25 - 45",
+        "unit": ""
+      }
+    ]
+  },
+  "defaults_version": 2
+}

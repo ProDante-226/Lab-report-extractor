@@ -1,0 +1,9 @@
+.venv/
+build/
+dist/
+img/
+test/
+easyocr_models/
+__pycache__/
+*.pyc
+*.pdf
