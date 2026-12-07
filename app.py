@@ -48,6 +48,13 @@ if getattr(sys, "frozen", False):
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
+def resource_path(name: str) -> str:
+    """مسار ملف مدمج داخل البرنامج (يعمل من الكود ومن exe)."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base, name)
+
+
 CONFIG_FILE = os.path.join(BASE_DIR, "templates_config.json")
 MODEL_DIR = os.path.join(BASE_DIR, "easyocr_models")  # نماذج EasyOCR بجوار البرنامج
 READER = None
@@ -336,6 +343,15 @@ def save_config_to_disk(config_data: dict):
 # ============================================================
 NUM_RE = re.compile(r"^[<>]?\d+(?:[.,]\d+)?$")
 
+# رموز "لا توجد قيمة": نجوم (***) أو ما يشبهها في قراءة OCR (xxx / ×××)، أو NA / --
+STAR_TOKEN_RE = re.compile(r"^(?:[*×✱∗]+|[xX#]{2,})$")
+NA_TOKEN_RE = re.compile(r"^(?:N/?A|-{2,})$", re.I)
+# نجوم ملتصقة بنهاية صندوق الاسم نفسه (مثل: "HGB ***")
+STAR_TAIL_RE = re.compile(r"(?:\s+[*×✱∗]+|[*×✱∗]{2,}|\s+[xX#]{2,})\s*$")
+
+FLAG_MAX_LEN = 2      # نص قصير (H / L / HH) بين الاسم والقيمة يُعدّ عمود Flag ويُتخطى
+MAX_VALUE_GAP = 0.45  # أقصى بعد أفقي بين الاسم والقيمة كنسبة من عرض الصورة (يمنع أخذ رقم من جدول آخر)
+
 
 def get_reader():
     global READER
@@ -448,6 +464,7 @@ UNIT_RE = re.compile(r"/|%|^(fl|pg|sd)$", re.I)
 def clean_num(tok: str):
     """تحويل نص OCR إلى رقم مع تصحيح الأخطاء الشائعة (2| -> 2 ، I49 -> 149). يرجع None إن لم يكن رقمًا."""
     t = tok.strip().replace(",", ".")
+    t = t.lstrip("|¦!│")  # خط الجدول الملتصق ببداية الرقم (|97.2) ليس رقمًا
     if not re.search(r"\d", t):
         return None
     t = re.sub(r"(?<=\d)[|Il]+$", "", t)
@@ -455,14 +472,35 @@ def clean_num(tok: str):
     return t.lstrip("<>") if NUM_RE.match(t) else None
 
 
-def extract_by_boxes(test_name: str, boxes: list[dict]) -> str:
-    """مطابقة كاملة للاسم، ثم قراءة الصف إلى اليمين: تخطي الأعمدة غير الرقمية (Flag)،
-    التوقف عند الوحدة أو NA/***، ودمج رقمين متجاورين فقدت بينهما النقطة (14 + 601 -> 14.601)."""
+def _is_name_continuation(t: str) -> bool:
+    """تكملة الاسم في صندوق منفصل مثل (EDTA) أو (Hb) أو Serum: تُتخطى ولا تُعدّ نصًا غريبًا."""
+    s = t.strip()
+    return s.startswith("(") or s.endswith(")") or canon(s) in _SKIP_GROUPS
+
+
+def _scan_boxes(test_name: str, boxes: list[dict]) -> tuple[str, bool, str]:
+    """مطابقة كاملة للاسم، ثم قراءة الصف إلى اليمين بشرط أن تكون القيمة في الخانة المجاورة مباشرة:
+    - تُتخطى فقط خانة Flag القصيرة (H وL) وتكملة الاسم مثل (EDTA).
+    - نجوم أو NA أو وحدة قبل أي رقم، أو نص غريب، أو رقم بعيد جدًا (من جدول آخر) = لا توجد قيمة.
+    - دمج رقمين متجاورين فقدت بينهما النقطة (14 + 601 -> 14.601) بشرط ألا يكون الثاني بداية وحدة (10^3/uL).
+    يرجع (القيمة، blocked، النص الخام المأخوذ): blocked=True إذا كان التحليل موجودًا لكن بلا قيمة."""
+    page_w = max((o["x1"] for o in boxes), default=0)
+    max_gap = MAX_VALUE_GAP * page_w if page_w else float("inf")
+    blocked = False
+
     for cand in build_candidate_names(test_name):
         target = canon(cand)
         for b in boxes:
-            if canon(b["text"]) != target:
+            raw_text = b["text"]
+            name_part = STAR_TAIL_RE.sub("", raw_text)
+            if canon(name_part) != target:
                 continue
+
+            # النجوم ملتصقة بصندوق الاسم نفسه: "HGB ***"
+            if name_part != raw_text:
+                blocked = True
+                continue
+
             row = sorted(
                 (o for o in boxes
                  if o is not b
@@ -472,18 +510,58 @@ def extract_by_boxes(test_name: str, boxes: list[dict]) -> str:
             )
             for i, o in enumerate(row):
                 t = o["text"].strip()
-                if re.fullmatch(r"N/?A|\*+", t, re.I) or UNIT_RE.search(t):
+                if STAR_TOKEN_RE.fullmatch(t) or NA_TOKEN_RE.fullmatch(t) or UNIT_RE.search(t):
+                    blocked = True  # نجوم / NA / وحدة قبل أي رقم = لا توجد قيمة
                     break
                 num = clean_num(t)
                 if num is None:
-                    continue
+                    if len(t) <= FLAG_MAX_LEN or _is_name_continuation(t):
+                        continue  # عمود Flag أو تكملة اسم
+                    blocked = True  # نص غريب (نجوم مقروءة خطأ أو اسم تحليل آخر) = الخانة فارغة
+                    break
+                if o["x0"] - b["x1"] > max_gap:
+                    blocked = True  # الرقم بعيد جدًا عن الاسم: غالبًا من جدول آخر في الشاشة
+                    break
+
+                raw_used = t
                 if "." not in num and i + 1 < len(row):
                     nxt = row[i + 1]
                     n2 = nxt["text"].strip()
-                    if re.fullmatch(r"\d{1,3}", n2) and nxt["x0"] - o["x1"] <= max(o["h"], 10) * 1.5:
+                    after = row[i + 2]["text"].strip() if i + 2 < len(row) else ""
+                    unit_follows = bool(UNIT_RE.search(after)) or after.startswith("^")
+                    if (re.fullmatch(r"\d{1,3}", n2) and not unit_follows
+                            and nxt["x0"] - o["x1"] <= max(o["h"], 10) * 1.0):
                         num = f"{num}.{n2}"
-                return num
+                        raw_used = f"{t} + {n2}"
+                return num, False, raw_used
+    return "", blocked, ""
+
+
+def extract_by_boxes(test_name: str, boxes: list[dict]) -> str:
+    return _scan_boxes(test_name, boxes)[0]
+
+
+def extract_legacy(test_name: str, text: str) -> str:
+    """الطريقة القديمة كاحتياط: رقم يلي الاسم مباشرة في النص المدمج.
+    لا تعبر أي كلمة أو رمز آخر (نجوم، NA، اسم تحليل آخر)، وتسمح فقط بمسافة أو علامة H/L.
+    ويقبل z بدل 2 في الاسم (pCOz)."""
+    gap = r"(?:[\s:=|<>]|\b[HLhl]{1,2}\b)*"
+    for label in build_candidate_names(test_name):
+        lab = re.escape(label).replace("2", "[2zZ]")
+        pat = rf"(?<![A-Za-z0-9]){lab}(?![A-Za-z0-9]){gap}(\d+(?:[.,]\d+)?)"
+        m = re.search(pat, text, flags=re.IGNORECASE)
+        if m:
+            return m.group(1).replace(",", ".")
     return ""
+
+
+def extract_value(test_name: str, boxes: list[dict], text: str) -> tuple[str, bool, str]:
+    """(القيمة، starred، النص الخام). إذا وُجد التحليل بلا قيمة (نجوم/NA/خانة فارغة) تكون القيمة فارغة."""
+    val, blocked, raw = _scan_boxes(test_name, boxes)
+    if val or blocked:
+        return val, blocked, raw
+    legacy = extract_legacy(test_name, text)
+    return legacy, False, ("نص مدمج: " + legacy) if legacy else ""
 
 
 def fix_decimal(val: str, ref: str, name: str = "") -> str:
@@ -508,45 +586,101 @@ def fix_decimal(val: str, ref: str, name: str = "") -> str:
     return min(cands, key=lambda t: abs(math.log(float(t) / mid)))
 
 
-def extract_legacy(test_name: str, text: str) -> str:
-    """الطريقة القديمة كاحتياط: أول رقم بعد الاسم في النص المدمج، دون عبور NA أو ***.
-    ويقبل z بدل 2 في الاسم (pCOz)."""
-    skip_na = r"(?:(?!\bN/?A\b|\*\*\*)[^\d\-])*"
-    for label in build_candidate_names(test_name):
-        lab = re.escape(label).replace("2", "[2zZ]")
-        pat = rf"(?<![A-Za-z0-9]){lab}(?![A-Za-z0-9]){skip_na}(\d+(?:[.,]\d+)?)"
-        m = re.search(pat, text, flags=re.IGNORECASE)
-        if m:
-            return m.group(1).replace(",", ".")
-    return ""
+def boxes_to_text(boxes: list[dict]) -> str:
+    """نص OCR مرتب في أسطر حسب الارتفاع الفعلي للصناديق (يتحمل ميل الصورة)، وبين كل خانتين مسافات."""
+    if not boxes:
+        return ""
+    heights = sorted(b["h"] for b in boxes)
+    med = heights[len(heights) // 2] or 10
+    lines = []
+    for b in sorted(boxes, key=lambda b: b["yc"]):
+        if lines and abs(b["yc"] - lines[-1]["y"]) <= med * 0.6:
+            lines[-1]["items"].append(b)
+            lines[-1]["y"] = sum(i["yc"] for i in lines[-1]["items"]) / len(lines[-1]["items"])
+        else:
+            lines.append({"y": b["yc"], "items": [b]})
+    out = []
+    for ln in lines:
+        items = sorted(ln["items"], key=lambda b: b["x0"])
+        out.append("   ".join(i["text"] for i in items))
+    return "\n".join(out)
 
 
-def run_ocr_for_tests(image_path: str, test_names: list[str], auto_rotate: bool = True):
-    """محاولات متدرجة: الحجم الأصلي أولًا، ولا يُجرَّب المكبّر/المدوَّر إلا إذا كانت النتائج ضعيفة."""
+def suspicious_note(name: str, val: str, ref: str) -> str:
+    """تنبيه (دون تعديل القيمة) إذا كانت بعيدة جدًا عن المدى المرجعي، مع اقتراح حذف رقم 1 الزائد من خط الجدول."""
+    parts = split_ref(ref)
+    if not parts or not val:
+        return ""
+    try:
+        v, lo, hi = float(val), float(parts[0]), float(parts[1])
+    except ValueError:
+        return ""
+    if hi <= 0 or not (v > hi * 1.8 or (lo > 0 and v < lo * 0.4)):
+        return ""
+    note = f"⚠ {name} = {val} بعيدة جدًا عن المدى ({parts[0]} - {parts[1]}) - راجع الصورة."
+    if v > hi * 1.8 and val.startswith("1") and len(val) > 2:
+        alt = val[1:]
+        try:
+            if lo * 0.6 <= float(alt) <= hi * 1.5:
+                note += f" ربما القيمة الصحيحة {alt} (رقم 1 زائد من خط الجدول)."
+        except ValueError:
+            pass
+    return note
+
+
+def run_ocr_for_tests(image_path: str, test_names: list[str], auto_rotate: bool = True, on_progress=None):
+    """محاولات متدرجة مع إبلاغ عن التقدم: on_progress(بداية، نهاية، نص المرحلة) بنسب من 0 إلى 1.
+    يرجع (النتائج، النص الخام، الصناديق، التحاليل بلا قيمة، النص الخام المأخوذ لكل تحليل)."""
+    def progress(a, b, text):
+        if on_progress:
+            on_progress(a, b, text)
+
+    progress(0.0, 0.10, "تحميل محرك القراءة...")
+    get_reader()
+
     attempts = [(None, False), (None, True)]
     if auto_rotate:
         attempts += [(cv2.ROTATE_90_CLOCKWISE, False), (cv2.ROTATE_90_CLOCKWISE, True)]
 
+    total_attempts = len(attempts)
+    span = 0.90 / total_attempts
     best = None
     for idx, (rot, up) in enumerate(attempts):
-        processed = preprocess_image(image_path, rotate_code=rot, upscale=up)
-        boxes = ocr_boxes(processed)
-        legacy_text = " ".join(b["text"] for b in boxes)
-        results = {n: (extract_by_boxes(n, boxes) or extract_legacy(n, legacy_text)) for n in test_names}
-        found = sum(1 for v in results.values() if v)
-        raw = "\n".join(b["text"] for b in sorted(boxes, key=lambda b: (round(b["yc"] / 40), b["x0"])))
-        if best is None or found > best[2]:
-            best = (results, raw, found, boxes)
+        base = 0.10 + idx * span
+        tag = f"المحاولة {idx + 1}"
 
-        # توقف مبكر: وُجدت كل التحاليل، أو وُجد 60% منها أو أكثر في محاولة غير مدوَّرة
-        if found == len(test_names):
+        progress(base, base + span * 0.10, f"{tag}: تجهيز الصورة...")
+        processed = preprocess_image(image_path, rotate_code=rot, upscale=up)
+
+        progress(base + span * 0.10, base + span * 0.85, f"{tag}: قراءة النص (OCR)...")
+        boxes = ocr_boxes(processed)
+
+        progress(base + span * 0.85, base + span, f"{tag}: تحليل النتائج...")
+        legacy_text = " ".join(b["text"] for b in boxes)
+        results, starred, sources = {}, [], {}
+        for name in test_names:
+            val, st, raw_tok = extract_value(name, boxes, legacy_text)
+            results[name] = val
+            sources[name] = raw_tok
+            if st:
+                starred.append(name)
+
+        # التحليل الذي وُجد بلا قيمة يُعدّ محسومًا فلا داعي لمحاولات إضافية من أجله
+        resolved = sum(1 for n in test_names if results[n] or n in starred)
+        if best is None or resolved > best[2]:
+            best = (results, boxes_to_text(boxes), resolved, boxes, starred, sources)
+
+        # توقف مبكر: حُسمت كل التحاليل، أو حُسم 60% منها أو أكثر في محاولة غير مدوَّرة
+        if resolved == len(test_names):
             break
-        if rot is None and found >= max(1, int(len(test_names) * 0.6)):
+        if rot is None and resolved >= max(1, int(len(test_names) * 0.6)):
             break
         # لا فائدة من تجربة التدوير إذا كانت المحاولة الأصلية قرأت نصًا كثيرًا
         if rot is None and idx == 1 and len(boxes) > 40:
             break
-    return best[0], best[1], best[3]
+
+    progress(1.0, 1.0, "اكتمل الاستخراج")
+    return best[0], best[1], best[3], best[4], best[5]
 
 
 # ============================================================
@@ -1029,9 +1163,15 @@ class CBCApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         self.title(T("مستخرج تحاليل مرن وقوالب واستعراض وطباعة PDF"))
-        self.geometry("980x840")
+        self.geometry("980x900")
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
+
+        # customtkinter يستبدل الأيقونة بعد إنشاء النافذة، لذلك نضبطها بعد تأخير بسيط
+        try:
+            self.after(250, lambda: self.iconbitmap(resource_path("icon.ico")))
+        except Exception:
+            pass
 
         self.config_data = load_saved_config()
         self.current_template_name = self.config_data.get("active_template")
@@ -1045,7 +1185,14 @@ class CBCApp(ctk.CTk):
         self.last_boxes: list = []   # آخر نتيجة OCR للصورة الحالية (لتعبئة التحاليل المضافة لاحقًا)
         self.last_text = ""
         self.ocr_tried: set[str] = set()
+        self.last_raw_text = ""  # آخر نص OCR كامل (للنسخ)
         self._temp_pdf_path = None
+
+        # حالة شريط التقدم
+        self._extracting = False
+        self._pb_value = 0.0
+        self._pb_cap = 0.0
+        self._pb_stage = ""
 
         self._build_ui()
         self.load_template(self.current_template_name)
@@ -1161,7 +1308,7 @@ class CBCApp(ctk.CTk):
         # قائمة التحاليل
         self.tests_scroll = ctk.CTkScrollableFrame(
             self,
-            height=190,
+            height=170,
             label_text=T("التحاليل | النتيجة (تُطبع فقط إذا كانت لها قيمة) | Ref. Range | الوحدة | الترتيب"),
             label_font=F(12, True),
         )
@@ -1188,7 +1335,27 @@ class CBCApp(ctk.CTk):
             hover_color="#641B26", font=F(13, True), command=self.clear_all_results,
         ).pack(side="left", padx=(10, 0))
 
-        self.log_box = ctk.CTkTextbox(self, height=105, font=F(12))
+        # شريط تقدم مصغّر + أزرار نسخ في صف واحد
+        bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
+        bottom_bar.pack(fill="x", padx=20, pady=(0, 2))
+
+        ctk.CTkButton(
+            bottom_bar, text=T("نسخ السجل"), width=85, height=26, font=F(11),
+            fg_color="#3B4252", hover_color="#2E3440", command=self.copy_log,
+        ).pack(side="right", padx=(6, 0))
+        ctk.CTkButton(
+            bottom_bar, text=T("نسخ نص OCR"), width=100, height=26, font=F(11),
+            fg_color="#1F4E78", hover_color="#153754", command=self.copy_ocr_text,
+        ).pack(side="right")
+
+        self.progress_lbl = ctk.CTkLabel(bottom_bar, text="", font=F(11), width=230, anchor="w")
+        self.progress_lbl.pack(side="left")
+
+        self.progress_bar = ctk.CTkProgressBar(bottom_bar, height=6)
+        self.progress_bar.pack(side="left", fill="x", expand=True, padx=(4, 10))
+        self.progress_bar.set(0)
+
+        self.log_box = ctk.CTkTextbox(self, height=260, font=F(12))
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(4, 12))
         self.log("جاهز.")
 
@@ -1230,7 +1397,7 @@ class CBCApp(ctk.CTk):
         main = canon(name)
         if main and self.last_boxes and main not in self.ocr_tried:
             self.ocr_tried.add(main)
-            val = extract_by_boxes(name, self.last_boxes) or extract_legacy(name, self.last_text)
+            val, _starred, _raw = extract_value(name, self.last_boxes, self.last_text)
             val = format_value(fix_decimal(val, ref, name), name) if val else ""
             if val:
                 self.result_cache[main] = val
@@ -1261,6 +1428,7 @@ class CBCApp(ctk.CTk):
         self.result_cache = {}
         self.last_boxes = []
         self.last_text = ""
+        self.last_raw_text = ""
         self.ocr_tried = set()
 
         # مسح بيانات المريض
@@ -1279,6 +1447,13 @@ class CBCApp(ctk.CTk):
 
         # مسح الصورة المختارة
         self.selected_image_path.set("")
+
+        # تصفير شريط التقدم
+        self._extracting = False
+        self._pb_value = 0.0
+        self._pb_stage = ""
+        self.progress_bar.set(0)
+        self.progress_lbl.configure(text="")
 
         # إعادة التركيز على النافذة حتى تظهر النصوص التوضيحية (placeholders)
         self.focus_set()
@@ -1465,6 +1640,57 @@ class CBCApp(ctk.CTk):
             self.test_items.remove(item)
         item["frame"].destroy()
 
+    # ---------- النسخ ----------
+    def _copy_to_clipboard(self, text: str):
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.update()
+
+    def copy_ocr_text(self):
+        text = self.last_raw_text.strip()
+        if not text:
+            messagebox.showinfo(T("نسخ نص OCR"), T("لا يوجد نص OCR بعد. نفّذ الاستخراج أولًا."))
+            return
+        self._copy_to_clipboard(text)
+        self.log("تم نسخ نص OCR إلى الحافظة.")
+
+    def copy_log(self):
+        text = self.log_box.get("1.0", "end").strip()
+        if text:
+            self._copy_to_clipboard(text)
+            self.log("تم نسخ السجل إلى الحافظة.")
+
+    # ---------- شريط التقدم ----------
+    def _set_progress(self, start: float, end: float, text: str):
+        """يُستدعى عند بداية كل مرحلة: يضبط الشريط على بداية المرحلة ويحدد سقف التقدم البطيء."""
+        self._pb_value = max(self._pb_value, start)
+        self._pb_cap = end
+        self._pb_stage = text
+        self._refresh_progress()
+
+    def _refresh_progress(self):
+        self.progress_bar.set(min(self._pb_value, 1.0))
+        self.progress_lbl.configure(text=T(f"{int(self._pb_value * 100)}%  -  {self._pb_stage}"))
+
+    def _creep_progress(self):
+        """تقدم تدريجي بطيء داخل المرحلة الحالية حتى لا يبدو الشريط متجمدًا أثناء OCR."""
+        if not self._extracting:
+            return
+        target = self._pb_cap * 0.97
+        if self._pb_value < target:
+            self._pb_value += (target - self._pb_value) * 0.04
+            self._refresh_progress()
+        self.after(150, self._creep_progress)
+
+    def _finish_progress(self, ok: bool = True):
+        self._extracting = False
+        if ok:
+            self._pb_value = 1.0
+            self._pb_stage = "اكتمل الاستخراج"
+        else:
+            self._pb_stage = "فشل الاستخراج"
+        self._refresh_progress()
+
     # ---------- الاستخراج ----------
     def browse_image(self):
         file_path = filedialog.askopenfilename(
@@ -1490,6 +1716,12 @@ class CBCApp(ctk.CTk):
         self.extract_btn.configure(state="disabled", text=T("جاري الاستخراج..."))
         self.log(f"جاري استخراج التحاليل: {', '.join(test_names)}...")
 
+        self._extracting = True
+        self._pb_value = 0.0
+        self._pb_cap = 0.0
+        self._set_progress(0.0, 0.10, "بدء الاستخراج...")
+        self._creep_progress()
+
         threading.Thread(
             target=self._extract_worker,
             args=(img_path, test_names, self.auto_rotate_var.get()),
@@ -1498,16 +1730,22 @@ class CBCApp(ctk.CTk):
 
     def _extract_worker(self, img_path, test_names, auto_rotate):
         try:
-            results, raw_text, boxes = run_ocr_for_tests(img_path, test_names, auto_rotate=auto_rotate)
-            self.after(0, self._on_extraction_done, results, raw_text, boxes)
+            results, raw_text, boxes, starred, sources = run_ocr_for_tests(
+                img_path, test_names, auto_rotate=auto_rotate,
+                on_progress=lambda a, b, t: self.after(0, self._set_progress, a, b, t),
+            )
+            self.after(0, self._on_extraction_done, results, raw_text, boxes, starred, sources)
         except Exception as exc:
             self.after(0, self._on_extraction_error, str(exc))
 
-    def _on_extraction_done(self, results: dict, raw_text: str, boxes: list):
+    def _on_extraction_done(self, results: dict, raw_text: str, boxes: list, starred: list, sources: dict):
+        self._finish_progress(ok=True)
+
         # صورة جديدة = نتائج جديدة: نمسح الذاكرة القديمة حتى لا تظهر نتائج مريض سابق في قالب آخر
         self.result_cache = {}
         self.last_boxes = boxes
         self.last_text = " ".join(b["text"] for b in boxes)
+        self.last_raw_text = raw_text
         self.ocr_tried = {canon(n) for n in results}
         for it in self.test_items:
             t_name = it["name_entry"].get().strip()
@@ -1519,15 +1757,36 @@ class CBCApp(ctk.CTk):
                 res_entry.insert(0, format_value(val, t_name) if val else "")
 
         self._stash_results()
-        self.log(f"النتائج المستخرجة: {results}")
-        self.log("--- نص OCR الكامل ---")
+
+        # سطر لكل تحليل: القيمة المأخوذة والنص الخام الذي قرأه OCR (لتشخيص الأخطاء)
+        self.log("--- القيمة المأخوذة  ←  النص الخام كما قرأه OCR ---")
+        for it in self.test_items:
+            t_name = it["name_entry"].get().strip()
+            if t_name not in results:
+                continue
+            shown = it["result_entry"].get().strip()
+            if shown:
+                self.log(f"  {t_name} = {shown}   ←   '{sources.get(t_name, '')}'")
+                note = suspicious_note(t_name, shown, it["ref_entry"].get().strip())
+                if note:
+                    self.log("  " + note)
+            elif t_name in starred:
+                self.log(f"  {t_name} : بدون قيمة (نجوم *** أو NA أو خانة فارغة)")
+            else:
+                self.log(f"  {t_name} : لم يُعثر عليه")
+
+        self.log("--- نص OCR الكامل (يمكن نسخه بزر نسخ نص OCR) ---")
         self.log(raw_text)
         self.extract_btn.configure(state="normal", text=T("1. استخراج التحاليل المحددة"))
 
         found = sum(1 for v in results.values() if v)
-        messagebox.showinfo(T("تم الاستخراج"), T(f"تم استخراج {found} من {len(results)} تحاليل."))
+        msg = f"تم استخراج {found} من {len(results)} تحاليل."
+        if starred:
+            msg += f"\nبدون قيمة (*** / NA / فارغة): {len(starred)}"
+        messagebox.showinfo(T("تم الاستخراج"), T(msg))
 
     def _on_extraction_error(self, err_msg: str):
+        self._finish_progress(ok=False)
         self.log(f"خطأ أثناء الاستخراج: {err_msg}")
         self.extract_btn.configure(state="normal", text=T("1. استخراج التحاليل المحددة"))
         messagebox.showerror(T("خطأ"), T(f"تعذر الاستخراج:\n{err_msg}"))
