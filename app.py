@@ -22,7 +22,7 @@ import cv2
 import easyocr
 import fitz  # PyMuPDF
 from bidi.algorithm import get_display
-from PIL import Image
+from PIL import Image, ImageOps, ImageTk
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
@@ -53,6 +53,31 @@ def resource_path(name: str) -> str:
     """مسار ملف مدمج داخل البرنامج (يعمل من الكود ومن exe)."""
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, name)
+
+
+# النوافذ الفرعية المفتوحة (معاينة PDF / الطابعة / استعراض الصورة): تُصغَّر وتُستعاد مع النافذة الرئيسية
+CHILD_WINDOWS: list = []
+
+
+def register_child_window(win):
+    CHILD_WINDOWS.append(win)
+
+    def _on_destroy(event, w=win):
+        if event.widget is w and w in CHILD_WINDOWS:
+            CHILD_WINDOWS.remove(w)
+
+    win.bind("<Destroy>", _on_destroy, add="+")
+
+
+def set_window_icon(win, delay: int = 300):
+    """customtkinter يضع أيقونته الافتراضية بعد إنشاء النافذة، لذلك نضبط أيقونتنا بعد تأخير بسيط."""
+    def _apply():
+        try:
+            win.iconbitmap(resource_path("icon.ico"))
+        except Exception:
+            pass
+
+    win.after(delay, _apply)
 
 
 CONFIG_FILE = os.path.join(BASE_DIR, "templates_config.json")
@@ -218,10 +243,18 @@ SYNONYMS = {
 }
 
 # تحاليل تُعرض بمنزلتين عشريتين / بدون كسور (الباقي بمنزلة واحدة)
-TWO_DECIMALS = {"ph", "k", "ica", "nca", "tca"}
+TWO_DECIMALS = {
+    "ph", "k", "ica", "nca", "tca",
+    # عدّ مطلق / PCT / IG: الجهاز يعرضها بمنزلتين (0.04 تصبح 0.0 لو قُرّبت لمنزلة واحدة)
+    "pct", "ig#",
+    "neutrophils#", "lymphocytes#", "monocyte#", "eosinophils#", "basophils#",
+    "neut#", "lymph#", "mono#", "eo#", "baso#",
+}
 NO_DECIMALS = {"na", "cl"}
+# تحاليل أرقامها صحيحة عادةً: لا يُصلَح لها موضع النقطة تلقائيًا
+INTEGER_TESTS = {"plt", "platelets", "platelet"}
 
-DEFAULTS_VERSION = 2  # رفع الرقم يضيف القوالب الافتراضية الجديدة مرة واحدة دون المساس بقوالبك
+DEFAULTS_VERSION = 4  # رفع الرقم يضيف القوالب الافتراضية الجديدة مرة واحدة دون المساس بقوالبك
 
 # قوالب تعود تلقائيًا عند كل تشغيل إن كانت محذوفة (قوالبك الخاصة وقالب ABG لا يتأثران)
 ALWAYS_RESTORE = ["صورة الدم الكاملة (CBC)", "كيمياء الدم (Chemistry)", "السيولة (Coagulation)"]
@@ -232,9 +265,9 @@ DEFAULT_CONFIG = {
     "active_template": "صورة الدم الكاملة (CBC)",
     "templates": {
         "صورة الدم الكاملة (CBC)": [
-            {"name": "RBCs", "ref": "3.80 - 4.80", "unit": "10^6/uL"},
-            {"name": "Hemoglobin (Hb) (EDTA)", "ref": "12.0 - 15.0", "unit": "g/dL"},
-            {"name": "Hct", "ref": "36.0 - 46.0", "unit": "%"},
+            {"name": "RBCs", "ref": "3.80 - 4.80", "ref_male": "4.50 - 5.50", "unit": "10^6/uL"},
+            {"name": "Hemoglobin (Hb) (EDTA)", "ref": "12.0 - 15.0", "ref_male": "13.0 - 17.0", "unit": "g/dL"},
+            {"name": "Hct", "ref": "36.0 - 46.0", "ref_male": "40.0 - 50.0", "unit": "%"},
             {"name": "MCV", "ref": "83.0 - 91.0", "unit": "fL"},
             {"name": "MCH", "ref": "27.0 - 32.0", "unit": "pg"},
             {"name": "MCHC", "ref": "31.5 - 34.5", "unit": "g/dL"},
@@ -261,7 +294,7 @@ DEFAULT_CONFIG = {
             {"name": "Potassium(K+)(Serum)", "ref": "3.5 - 5.2", "unit": "mmol/L"},
             {"name": "Calcium (Total) (Serum)", "ref": "8.00 - 10.20", "unit": "mg/dL"},
             {"name": "CalciumIonized(Ca++)(Serum)", "ref": "1.10 - 1.30", "unit": "mmol/l"},
-            {"name": "Uric Acid(Serum)", "ref": "2.6 - 6.0", "unit": "mg/dL"},
+            {"name": "Uric Acid(Serum)", "ref": "2.6 - 6.0", "ref_male": "3.5 - 7.2", "unit": "mg/dL"},
             {"name": "Urea(Serum)", "ref": "14.0 - 50.0", "unit": "mg/dL"},
             {"name": "Bilirubin Total (Serum)", "ref": "0.10 - 1.20", "unit": "mg/dL"},
             {"name": "Bilirubin Direct (Serum)", "ref": "Up to 0.30", "unit": "mg/dL"},
@@ -294,6 +327,21 @@ DEFAULT_CONFIG = {
 }
 
 
+CBC_TEMPLATE_NAME = "صورة الدم الكاملة (CBC)"
+
+# تحاليل شاشة جهاز العدّ الدموي (الاسم والوحدة كما تظهر على الجهاز؛ الرفرنس رينج فارغ ليُكمَّل يدويًا)
+# كل عنصر: (اسم التحليل الذي يُدرج بعده، بيانات التحليل). المرتكز None = في نهاية القائمة
+CBC_EXTRAS = [
+    ("MCHC", {"name": "RDW-SD", "ref": "", "unit": "fL"}),
+    ("Platelets (PLT) (EDTA)", {"name": "PDW", "ref": "", "unit": "fL"}),
+    ("PDW", {"name": "MPV", "ref": "", "unit": "fL"}),
+    ("MPV", {"name": "P-LCR", "ref": "", "unit": "%"}),
+    ("P-LCR", {"name": "PCT", "ref": "", "unit": "%"}),
+    (None, {"name": "IG#", "ref": "", "unit": "10^3/uL"}),
+    (None, {"name": "IG%", "ref": "", "unit": "%"}),
+]
+
+
 def load_saved_config() -> dict:
     data = None
     if os.path.exists(CONFIG_FILE):
@@ -316,6 +364,13 @@ def load_saved_config() -> dict:
     if data.get("defaults_version") != DEFAULTS_VERSION:
         for name, items in DEFAULT_CONFIG["templates"].items():
             data["templates"].setdefault(name, json.loads(json.dumps(items)))
+        # إضافة تحاليل الجهاز الجديدة لقالب CBC الحالي دون المساس بباقي تعديلاتك
+        if CBC_TEMPLATE_NAME in data["templates"]:
+            add_missing_tests(data["templates"][CBC_TEMPLATE_NAME], CBC_EXTRAS)
+        # إضافة قيم الرفرنس للذكور إلى قوالبك المحفوظة (للتحاليل التي تختلف بين الجنسين فقط)
+        for tpl_name, default_items in DEFAULT_CONFIG["templates"].items():
+            if tpl_name in data["templates"]:
+                merge_male_refs(data["templates"][tpl_name], default_items)
         data["defaults_version"] = DEFAULTS_VERSION
         changed = True
 
@@ -366,6 +421,39 @@ def canon(s: str) -> str:
     s = (s or "").lower()
     s = re.sub(r"[\s\[\]\(\)\-_+*.:|,]", "", s)
     return s.replace("z", "2").replace(";", "3")
+
+
+def add_missing_tests(items: list, extras: list) -> bool:
+    """يضيف التحاليل الناقصة بعد المرتكز المحدد (أو في النهاية) دون تغيير الموجود. يرجع True إن أضاف شيئًا."""
+    existing = {canon(i.get("name", "")) for i in items}
+    added = False
+    for anchor, item in extras:
+        if canon(item["name"]) in existing:
+            continue
+        pos = len(items)
+        if anchor:
+            for idx, it in enumerate(items):
+                if canon(it.get("name", "")) == canon(anchor):
+                    pos = idx + 1
+                    break
+        items.insert(pos, dict(item))
+        existing.add(canon(item["name"]))
+        added = True
+    return added
+
+
+def merge_male_refs(items: list, default_items: list) -> None:
+    """يضيف ref_male الافتراضي للتحاليل الموجودة التي لا تملك هذا الحقل، دون تغيير أي شيء آخر."""
+    by_name = {canon(i.get("name", "")): i for i in items}
+    for d in default_items:
+        male = d.get("ref_male", "").strip()
+        u = by_name.get(canon(d.get("name", "")))
+        if male and u is not None and "ref_male" not in u:
+            u["ref_male"] = male
+
+
+# القالب الافتراضي لصورة الدم يشمل تحاليل الجهاز الإضافية (للتثبيت الجديد وللإرجاع التلقائي)
+add_missing_tests(DEFAULT_CONFIG["templates"][CBC_TEMPLATE_NAME], CBC_EXTRAS)
 
 
 def format_value(raw_val: str, name: str = "", keep: bool = False) -> str:
@@ -567,6 +655,9 @@ def extract_value(test_name: str, boxes: list[dict], text: str) -> tuple[str, bo
 def fix_decimal(val: str, ref: str, name: str = "") -> str:
     """إذا ضاعت النقطة من الرقم (601 بدل 6.01) نختار موضعها الأقرب لمنتصف المدى المرجعي."""
     if not val or "." in val or not ref or canon(name) in NO_DECIMALS:
+        return val
+    # الصفائح تُعرض عند الأجهزة كعدد صحيح (مثل 1262 في ارتفاع الصفائح) فلا يُفترض أن نقطتها ضاعت
+    if any(canon(c) in INTEGER_TESTS for c in build_candidate_names(name)):
         return val
     nums = re.findall(r"\d+(?:\.\d+)?", ref)
     if len(nums) < 2 or not val.isdigit():
@@ -1012,7 +1103,9 @@ class PrintDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.title(T("طباعة التقرير - اختيار الطابعة"))
         self.geometry("460x220")
-        self.grab_set()
+        register_child_window(self)  # نافذة غير مانعة: يعمل زر التصغير للبرنامج والنافذة
+        set_window_icon(self)
+        self.after(100, self.lift)
         self.pdf_path = pdf_path
         self.on_status = on_status
 
@@ -1051,11 +1144,11 @@ class PrintDialog(ctk.CTkToplevel):
         try:
             print_pdf_to_printer(self.pdf_path, printer_name)
             self.on_status(f"تم إرسال التقرير إلى الطابعة: {printer_name}")
-            messagebox.showinfo(T("تم الإرسال"), T(f"تم إرسال ملف التقرير للطباعة على:\n{printer_name}"))
+            messagebox.showinfo(T("تم الإرسال"), T(f"تم إرسال ملف التقرير للطباعة على:\n{printer_name}"), parent=self)
             self.destroy()
         except Exception as exc:
             self.on_status(f"فشل الطباعة: {exc}")
-            messagebox.showerror(T("خطأ في الطباعة"), T(str(exc)))
+            messagebox.showerror(T("خطأ في الطباعة"), T(str(exc)), parent=self)
 
 
 # ============================================================
@@ -1066,7 +1159,10 @@ class PDFPreviewWindow(ctk.CTkToplevel):
         super().__init__(parent)
         self.title(T("استعراض ملف تقرير PDF"))
         self.geometry("740x820")
-        self.grab_set()
+        register_child_window(self)  # نافذة غير مانعة: يعمل زر التصغير للبرنامج والنافذة
+        set_window_icon(self)
+        self.after(100, self.lift)
+        self._print_dlg = None
         self.pdf_path = pdf_path
         self.on_status = on_status
         self.current_page = 0
@@ -1134,6 +1230,7 @@ class PDFPreviewWindow(ctk.CTkToplevel):
 
     def save_pdf(self):
         target_path = filedialog.asksaveasfilename(
+            parent=self,
             title="حفظ التقرير بصيغة PDF",
             defaultextension=".pdf",
             initialfile="Lab_Report.pdf",
@@ -1143,10 +1240,18 @@ class PDFPreviewWindow(ctk.CTkToplevel):
             return
         shutil.copyfile(self.pdf_path, target_path)
         self.on_status(f"تم حفظ نسخة PDF في: {target_path}")
-        messagebox.showinfo(T("تم الحفظ"), T(f"تم حفظ الملف بنجاح:\n{target_path}"))
+        messagebox.showinfo(T("تم الحفظ"), T(f"تم حفظ الملف بنجاح:\n{target_path}"), parent=self)
 
     def open_print_dialog(self):
-        PrintDialog(self, self.pdf_path, self.on_status)
+        dlg = self._print_dlg
+        try:
+            if dlg is not None and dlg.winfo_exists():
+                dlg.deiconify()
+                dlg.lift()
+                return
+        except Exception:
+            pass
+        self._print_dlg = PrintDialog(self, self.pdf_path, self.on_status)
 
     def on_close(self):
         try:
@@ -1157,13 +1262,197 @@ class PDFPreviewWindow(ctk.CTkToplevel):
 
 
 # ============================================================
+# نافذة استعراض الصورة (للمقارنة مع النتائج)
+# ============================================================
+class ImagePreviewWindow(ctk.CTkToplevel):
+    """نافذة غير مانعة (يمكنك العمل في النافذة الرئيسية وهي مفتوحة): تكبير/تصغير بعجلة الفأرة،
+    سحب الصورة بالفأرة، ملاءمة، حجم 100%، وتدوير للعرض فقط (لا يؤثر على الاستخراج)."""
+    MIN_ZOOM = 0.05
+
+    def __init__(self, parent, image_path: str):
+        super().__init__(parent)
+        self.title(T("استعراض الصورة"))
+        register_child_window(self)  # بدون transient حتى يعمل زر التصغير، وتُصغَّر مع البرنامج
+        self.minsize(420, 320)
+
+        w, h = 820, 780
+        try:
+            parent.update_idletasks()
+            x = parent.winfo_x() + parent.winfo_width() + 6
+            if x + w > self.winfo_screenwidth():
+                x = max(0, self.winfo_screenwidth() - w)
+            self.geometry(f"{w}x{h}+{x}+{max(0, parent.winfo_y())}")
+        except Exception:
+            self.geometry(f"{w}x{h}")
+
+        try:
+            self.after(250, lambda: self.iconbitmap(resource_path("icon.ico")))
+        except Exception:
+            pass
+
+        self.base_img = None
+        self.image_path = ""
+        self.zoom = 1.0
+        self.fit_mode = True
+        self._tk_img = None
+        self._ox = self._oy = 0
+        self._sw = self._sh = 1
+        self._resize_job = None
+
+        toolbar = ctk.CTkFrame(self)
+        toolbar.pack(fill="x", padx=8, pady=(8, 4))
+
+        def add_btn(text, cmd, width):
+            ctk.CTkButton(toolbar, text=text, width=width, height=28, font=F(12), command=cmd).pack(
+                side="left", padx=3, pady=4
+            )
+
+        add_btn("＋", lambda: self._zoom_at(1.25), 44)
+        add_btn("－", lambda: self._zoom_at(0.8), 44)
+        add_btn(T("ملاءمة"), self.fit, 70)
+        add_btn("100%", lambda: self._zoom_to(1.0), 60)
+        add_btn(T("تدوير ⟳"), self.rotate, 80)
+
+        self._pinned = False
+        self.pin_btn = ctk.CTkButton(
+            toolbar, text=T("📌 تثبيت فوق الكل"), width=140, height=28, font=F(12, True),
+            fg_color="#3B4252", hover_color="#2E3440", command=lambda: self.set_pinned(not self._pinned),
+        )
+        self.pin_btn.pack(side="left", padx=12, pady=4)
+
+        self.zoom_lbl = ctk.CTkLabel(toolbar, text="", font=F(12, True))
+        self.zoom_lbl.pack(side="right", padx=10)
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        body.grid_rowconfigure(0, weight=1)
+        body.grid_columnconfigure(0, weight=1)
+
+        self.canvas = tk.Canvas(body, bg="#1B1B1B", highlightthickness=0, cursor="fleur")
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        vbar = ctk.CTkScrollbar(body, orientation="vertical", command=self.canvas.yview)
+        vbar.grid(row=0, column=1, sticky="ns")
+        hbar = ctk.CTkScrollbar(body, orientation="horizontal", command=self.canvas.xview)
+        hbar.grid(row=1, column=0, sticky="ew")
+        self.canvas.configure(xscrollcommand=hbar.set, yscrollcommand=vbar.set)
+
+        self.canvas.bind("<ButtonPress-1>", lambda e: self.canvas.scan_mark(e.x, e.y))
+        self.canvas.bind("<B1-Motion>", lambda e: self.canvas.scan_dragto(e.x, e.y, gain=1))
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<Double-Button-1>", lambda _e: self.fit())
+        self.canvas.bind("<Configure>", self._on_resize)
+        self.bind("<Escape>", lambda _e: self.destroy())
+
+        self.load(image_path)
+        self.after(300, lambda: self.set_pinned(True))  # مثبّتة فوق النوافذ افتراضيًا لتبقى ظاهرة أثناء تعديل القيم
+
+    def set_pinned(self, pinned: bool):
+        """تثبيت النافذة فوق كل النوافذ (حتى عند النقر على النافذة الرئيسية لتعديل القيم)."""
+        self._pinned = pinned
+        try:
+            self.attributes("-topmost", pinned)
+        except Exception:
+            pass
+        try:
+            if pinned:
+                self.pin_btn.configure(text=T("📌 مثبّتة فوق الكل"), fg_color="#1E6F50", hover_color="#15523B")
+            else:
+                self.pin_btn.configure(text=T("📌 تثبيت فوق الكل"), fg_color="#3B4252", hover_color="#2E3440")
+        except Exception:
+            pass
+
+    # ---------- تحميل وعرض ----------
+    def load(self, image_path: str) -> bool:
+        try:
+            img = ImageOps.exif_transpose(Image.open(image_path))  # نفس اتجاه الصورة الذي يراه OCR
+            self.base_img = img.convert("RGB")
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر فتح الصورة:\n{exc}"), parent=self)
+            return False
+        self.image_path = image_path
+        self.title(T(f"استعراض الصورة - {os.path.basename(image_path)}"))
+        self.fit_mode = True
+        self.after(80, self.fit)
+        return True
+
+    def _render(self):
+        if self.base_img is None:
+            return
+        iw, ih = self.base_img.size
+        w, h = max(1, int(iw * self.zoom)), max(1, int(ih * self.zoom))
+        if self.zoom < 1:
+            img = self.base_img.resize((w, h), Image.Resampling.LANCZOS, reducing_gap=2.0)
+        else:
+            img = self.base_img.resize((w, h), Image.Resampling.BILINEAR)
+        self._tk_img = ImageTk.PhotoImage(img)
+
+        cw, ch = max(self.canvas.winfo_width(), 1), max(self.canvas.winfo_height(), 1)
+        self._sw, self._sh = max(w, cw), max(h, ch)
+        self._ox, self._oy = (self._sw - w) // 2, (self._sh - h) // 2  # توسيط الصورة إن كانت أصغر من النافذة
+        self.canvas.delete("all")
+        self.canvas.create_image(self._ox, self._oy, anchor="nw", image=self._tk_img)
+        self.canvas.configure(scrollregion=(0, 0, self._sw, self._sh))
+        self.zoom_lbl.configure(text=f"{int(self.zoom * 100)}%")
+
+    def fit(self):
+        """ملاءمة الصورة كاملة داخل النافذة."""
+        if self.base_img is None:
+            return
+        self.fit_mode = True
+        cw, ch = max(self.canvas.winfo_width(), 1), max(self.canvas.winfo_height(), 1)
+        iw, ih = self.base_img.size
+        self.zoom = min(cw / iw, ch / ih, 1.5)
+        self._render()
+        self.canvas.xview_moveto(0)
+        self.canvas.yview_moveto(0)
+
+    def _max_zoom(self) -> float:
+        iw, ih = self.base_img.size
+        return max(1.0, min(8.0, 6000.0 / max(iw, ih)))  # حد أقصى لحجم الصورة المكبّرة حفاظًا على الذاكرة
+
+    def _zoom_to(self, new_zoom: float, cx=None, cy=None):
+        """تغيير التكبير مع إبقاء النقطة (cx, cy) من النافذة ثابتة تحت المؤشر."""
+        if self.base_img is None:
+            return
+        new_zoom = max(self.MIN_ZOOM, min(self._max_zoom(), new_zoom))
+        if cx is None:
+            cx = self.canvas.winfo_width() / 2
+        if cy is None:
+            cy = self.canvas.winfo_height() / 2
+        ix = (self.canvas.canvasx(cx) - self._ox) / self.zoom
+        iy = (self.canvas.canvasy(cy) - self._oy) / self.zoom
+        self.zoom = new_zoom
+        self.fit_mode = False
+        self._render()
+        self.canvas.xview_moveto(max(0.0, (ix * self.zoom + self._ox - cx) / self._sw))
+        self.canvas.yview_moveto(max(0.0, (iy * self.zoom + self._oy - cy) / self._sh))
+
+    def _zoom_at(self, factor: float, cx=None, cy=None):
+        self._zoom_to(self.zoom * factor, cx, cy)
+
+    def _on_wheel(self, event):
+        self._zoom_at(1.15 if event.delta > 0 else 1 / 1.15, event.x, event.y)
+
+    def _on_resize(self, _event):
+        if self._resize_job:
+            self.after_cancel(self._resize_job)
+        self._resize_job = self.after(120, self.fit if self.fit_mode else self._render)
+
+    def rotate(self):
+        """تدوير للعرض فقط (لا يغيّر الملف الأصلي ولا نتيجة الاستخراج)."""
+        if self.base_img is not None:
+            self.base_img = self.base_img.rotate(-90, expand=True)
+            self.fit()
+
+
+# ============================================================
 # التطبيق الرئيسي
 # ============================================================
 class CBCApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title(T("مستخرج تحاليل مرن وقوالب واستعراض وطباعة PDF"))
-        self.geometry("980x900")
+        self.title(T("Lab Extractor"))
+        self.geometry("1060x900")
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
@@ -1182,10 +1471,14 @@ class CBCApp(ctk.CTk):
         self.auto_rotate_var = tk.BooleanVar(value=True)
         self.test_items: list[dict] = []
         self.result_cache: dict[str, str] = {}  # للاحتفاظ بالنتائج عند تبديل القالب
+        self.current_sex = "F"  # F = أنثى (الرفرنس الأساسي) ، M = ذكر (ref_male إن وُجد)
         self.last_boxes: list = []   # آخر نتيجة OCR للصورة الحالية (لتعبئة التحاليل المضافة لاحقًا)
         self.last_text = ""
         self.ocr_tried: set[str] = set()
         self.last_raw_text = ""  # آخر نص OCR كامل (للنسخ)
+        self._img_win = None     # نافذة استعراض الصورة
+        self._preview_win = None  # نافذة معاينة PDF
+        self._auto_minimized: list = []
         self._temp_pdf_path = None
 
         # حالة شريط التقدم
@@ -1202,6 +1495,38 @@ class CBCApp(ctk.CTk):
 
         self.protocol("WM_DELETE_WINDOW", self._on_app_close)
 
+        # عند تصغير البرنامج تُصغَّر نوافذه الفرعية معه، وتعود عند استعادته
+        self.bind("<Unmap>", self._on_main_unmap, add="+")
+        self.bind("<Map>", self._on_main_map, add="+")
+
+    def _on_main_unmap(self, event):
+        if event.widget is not self:
+            return
+        try:
+            minimized = self.state() == "iconic"
+        except Exception:
+            minimized = False
+        if not minimized:
+            return
+        for w in list(CHILD_WINDOWS):
+            try:
+                if w.winfo_exists() and w.state() == "normal":
+                    w.iconify()
+                    self._auto_minimized.append(w)
+            except Exception:
+                pass
+
+    def _on_main_map(self, event):
+        if event.widget is not self:
+            return
+        for w in self._auto_minimized:
+            try:
+                if w.winfo_exists():
+                    w.deiconify()
+            except Exception:
+                pass
+        self._auto_minimized = []
+
     # ---------- بناء الواجهة ----------
     def _build_ui(self):
         ctk.CTkLabel(
@@ -1216,13 +1541,17 @@ class CBCApp(ctk.CTk):
             row=0, column=0, padx=12, pady=8, sticky="w"
         )
         self.path_entry = ctk.CTkEntry(
-            img_frame, textvariable=self.selected_image_path, width=560, font=F(12),
+            img_frame, textvariable=self.selected_image_path, width=450, font=F(12),
             placeholder_text=T("اختر ملف صورة..."),
         )
         self.path_entry.grid(row=0, column=1, padx=6, pady=8)
         ctk.CTkButton(img_frame, text=T("اختيار صورة"), width=110, font=F(12), command=self.browse_image).grid(
-            row=0, column=2, padx=10, pady=8
+            row=0, column=2, padx=(10, 4), pady=8
         )
+        ctk.CTkButton(
+            img_frame, text=T("استعراض الصورة"), width=125, font=F(12), fg_color="#1E6F50",
+            hover_color="#15523B", command=self.open_image_preview,
+        ).grid(row=0, column=3, padx=(4, 10), pady=8)
         ctk.CTkCheckBox(
             img_frame, text=T("تجربة التدوير تلقائيًا إذا لم تظهر نتائج"), font=F(12), variable=self.auto_rotate_var
         ).grid(row=1, column=1, padx=6, pady=(0, 8), sticky="w")
@@ -1279,6 +1608,16 @@ class CBCApp(ctk.CTk):
             tpl_frame, text=T("حذف قالب"), width=100, font=F(12), fg_color="#8B2635",
             hover_color="#641B26", command=self.delete_current_template,
         ).pack(side="left", padx=4, pady=8)
+
+        ctk.CTkLabel(tpl_frame, text=T("الجنس:"), font=F(13, True)).pack(side="left", padx=(16, 6), pady=8)
+        self.sex_seg = ctk.CTkSegmentedButton(
+            tpl_frame, values=[self._sex_label("F"), self._sex_label("M")], font=F(12),
+            command=self._on_sex_selected,
+        )
+        self.sex_seg.pack(side="left", padx=4, pady=8)
+        self.sex_seg.set(self._sex_label(self.current_sex))
+        # كتابة (Male / Female / ذكر / انثى) في خانة النوع تضبط الاختيار تلقائيًا
+        self.sex_entry.bind("<KeyRelease>", self._sync_sex_from_entry, add="+")
 
         # إضافة تحليل
         add_test_frame = ctk.CTkFrame(self)
@@ -1444,9 +1783,14 @@ class CBCApp(ctk.CTk):
             self.verify_entry,
         ):
             entry.delete(0, "end")
+        if self.current_sex != "F":
+            self._set_sex("F", write_entry=False)  # بيانات مريض جديدة: نعود للرفرنس الأساسي
 
-        # مسح الصورة المختارة
+        # مسح الصورة المختارة وإغلاق نافذة استعراضها
         self.selected_image_path.set("")
+        if self._image_window_alive():
+            self._img_win.destroy()
+        self._img_win = None
 
         # تصفير شريط التقدم
         self._extracting = False
@@ -1461,6 +1805,50 @@ class CBCApp(ctk.CTk):
         self.log("تم مسح كل النتائج وبيانات المريض.")
 
     # ---------- القوالب ----------
+    # ---------- الجنس والرفرنس رينج ----------
+    def _sex_label(self, key: str) -> str:
+        return T("ذكر") if key == "M" else T("أنثى")
+
+    def _commit_ref(self, item: dict):
+        """حفظ ما في خانة الرفرنس في خانة الجنس الحالي (الذكر لا يُخزَّن منفصلًا إن طابق الأنثى)."""
+        txt = item["ref_entry"].get().strip()
+        if self.current_sex == "M":
+            item["ref_m"] = "" if txt == item["ref_f"].strip() else txt
+        else:
+            item["ref_f"] = txt
+
+    def _show_ref(self, item: dict):
+        txt = item["ref_m"] if (self.current_sex == "M" and item["ref_m"].strip()) else item["ref_f"]
+        item["ref_entry"].delete(0, "end")
+        if txt:
+            item["ref_entry"].insert(0, txt)
+
+    def _set_sex(self, sex: str, write_entry: bool = True):
+        """تبديل الجنس: تتغير قيم الرفرنس فقط، أما النتائج والأسماء والوحدات فلا تتغير."""
+        for it in self.test_items:
+            self._commit_ref(it)
+        self.current_sex = sex
+        for it in self.test_items:
+            self._show_ref(it)
+        self.sex_seg.set(self._sex_label(sex))
+        if write_entry:
+            self.sex_entry.delete(0, "end")
+            self.sex_entry.insert(0, "Male" if sex == "M" else "Female")
+        self.log("تم تطبيق مدى الرفرنس: " + ("ذكر" if sex == "M" else "أنثى"))
+
+    def _on_sex_selected(self, value: str):
+        self._set_sex("M" if value == self._sex_label("M") else "F")
+
+    def _sync_sex_from_entry(self, _event=None):
+        t = self.sex_entry.get().strip().lower()
+        key = None
+        if t in {"male", "m", "ذكر", "ذ"}:
+            key = "M"
+        elif t in {"female", "f", "أنثى", "انثى", "أنثي", "انثي"}:
+            key = "F"
+        if key and key != self.current_sex:
+            self._set_sex(key, write_entry=False)
+
     def _autosave_current_template(self, next_active: str = None):
         """حفظ تعديلات القالب الحالي (تحاليل/ترتيب/Ref/وحدة) في ملف JSON تلقائيًا."""
         cur = self.current_template_name
@@ -1485,11 +1873,15 @@ class CBCApp(ctk.CTk):
 
         for cfg in self.config_data["templates"][template_name]:
             name = cfg.get("name", "")
+            ref_f = cfg.get("ref", "")
+            ref_m = cfg.get("ref_male", "")
+            shown_ref = ref_m if (self.current_sex == "M" and ref_m.strip()) else ref_f
             self._append_test_item(
                 name=name,
-                ref_val=cfg.get("ref", ""),
+                ref_val=ref_f,
                 unit_val=cfg.get("unit", ""),
-                result_val=self._lookup_result(name, cfg.get("ref", "")),
+                result_val=self._lookup_result(name, shown_ref),
+                ref_male=ref_m,
             )
 
         self._render_all_rows_in_order()
@@ -1537,13 +1929,14 @@ class CBCApp(ctk.CTk):
     def _collect_current_template_items(self) -> list[dict]:
         items = []
         for it in self.test_items:
+            self._commit_ref(it)
             name = it["name_entry"].get().strip()
             if name:
-                items.append({
-                    "name": name,
-                    "ref": it["ref_entry"].get().strip(),
-                    "unit": it["unit_entry"].get().strip(),
-                })
+                entry = {"name": name, "ref": it["ref_f"].strip()}
+                if it["ref_m"].strip():
+                    entry["ref_male"] = it["ref_m"].strip()
+                entry["unit"] = it["unit_entry"].get().strip()
+                items.append(entry)
         return items
 
     def save_current_template(self):
@@ -1559,7 +1952,8 @@ class CBCApp(ctk.CTk):
             messagebox.showerror(T("خطأ"), T(f"تعذر حفظ الإعدادات:\n{exc}"))
 
     # ---------- صفوف التحاليل ----------
-    def _append_test_item(self, name: str, ref_val: str = "", unit_val: str = "", result_val: str = ""):
+    def _append_test_item(self, name: str, ref_val: str = "", unit_val: str = "", result_val: str = "",
+                          ref_male: str = ""):
         row_frame = ctk.CTkFrame(self.tests_scroll)
 
         name_entry = ctk.CTkEntry(row_frame, width=120, font=F(12), placeholder_text=T("التحليل"))
@@ -1572,8 +1966,9 @@ class CBCApp(ctk.CTk):
         res_entry.pack(side="left", padx=4)
 
         ref_entry = ctk.CTkEntry(row_frame, width=155, font=F(12), placeholder_text="Ref. Range")
-        if ref_val:
-            ref_entry.insert(0, ref_val)
+        shown_ref = ref_male if (self.current_sex == "M" and ref_male.strip()) else ref_val
+        if shown_ref:
+            ref_entry.insert(0, shown_ref)
         ref_entry.pack(side="left", padx=4)
 
         unit_entry = ctk.CTkEntry(row_frame, width=115, font=F(12), placeholder_text="Unit")
@@ -1586,6 +1981,8 @@ class CBCApp(ctk.CTk):
             "name_entry": name_entry,
             "result_entry": res_entry,
             "ref_entry": ref_entry,
+            "ref_f": ref_val or "",      # رفرنس الأنثى / الأساسي
+            "ref_m": ref_male or "",     # رفرنس الذكر (فارغ = نفس الأنثى)
             "unit_entry": unit_entry,
         }
 
@@ -1701,6 +2098,27 @@ class CBCApp(ctk.CTk):
             self.selected_image_path.set(file_path)
             self.last_boxes, self.last_text, self.ocr_tried = [], "", set()
             self.log(f"تم اختيار الصورة: {file_path}")
+            if self._image_window_alive():
+                self._img_win.load(file_path)  # تحديث نافذة الاستعراض المفتوحة بالصورة الجديدة
+
+    def _image_window_alive(self) -> bool:
+        try:
+            return self._img_win is not None and bool(self._img_win.winfo_exists())
+        except Exception:
+            return False
+
+    def open_image_preview(self):
+        """فتح الصورة المختارة في نافذة مستقلة للمقارنة مع النتائج."""
+        path = self.selected_image_path.get().strip()
+        if not path or not os.path.exists(path):
+            messagebox.showwarning(T("تنبيه"), T("يرجى اختيار ملف صورة صحيح أولاً."))
+            return
+        if self._image_window_alive():
+            self._img_win.load(path)
+            self._img_win.deiconify()
+            self._img_win.lift()
+            return
+        self._img_win = ImagePreviewWindow(self, path)
 
     def start_extraction(self):
         img_path = self.selected_image_path.get().strip()
@@ -1839,16 +2257,29 @@ class CBCApp(ctk.CTk):
             self._temp_pdf_path = tmp.name
             tmp.close()
 
+        old = self._preview_win
+        try:
+            if old is not None and old.winfo_exists():
+                old.on_close()  # يغلق ملف PDF المفتوح قبل إعادة كتابته
+        except Exception:
+            pass
+        self._preview_win = None
+
         try:
             generate_cbc_pdf(self._temp_pdf_path, patient_data, self.current_template_name, rows)
             self.log(f"تم تجهيز التقرير ({len(rows)} تحاليل ذات نتائج) وفتح نافذة الاستعراض.")
-            PDFPreviewWindow(self, self._temp_pdf_path, self.log)
+            self._preview_win = PDFPreviewWindow(self, self._temp_pdf_path, self.log)
         except Exception as exc:
             self.log(f"فشل تجهيز معاينة PDF: {exc}")
             messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة PDF:\n{exc}"))
 
     def _on_app_close(self):
         self._autosave_current_template()
+        for w in list(CHILD_WINDOWS):
+            try:
+                (w.on_close if hasattr(w, "on_close") else w.destroy)()
+            except Exception:
+                pass
         if self._temp_pdf_path and os.path.exists(self._temp_pdf_path):
             try:
                 os.remove(self._temp_pdf_path)

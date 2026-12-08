@@ -1,20 +1,23 @@
 {
-  "active_template": "غازات الدم (ABG)",
+  "active_template": "صورة الدم الكاملة (CBC)",
   "templates": {
     "صورة الدم الكاملة (CBC)": [
       {
         "name": "RBCs",
         "ref": "3.80 - 4.80",
+        "ref_male": "4.50 - 5.50",
         "unit": "10^6/uL"
       },
       {
         "name": "Hemoglobin (Hb) (EDTA)",
         "ref": "12.0 - 15.0",
+        "ref_male": "13.0 - 17.0",
         "unit": "g/dL"
       },
       {
         "name": "Hct",
         "ref": "36.0 - 46.0",
+        "ref_male": "40.0 - 50.0",
         "unit": "%"
       },
       {
@@ -33,12 +36,17 @@
         "unit": "g/dL"
       },
       {
+        "name": "RDW-SD",
+        "ref": "",
+        "unit": "fL"
+      },
+      {
         "name": "RDW-CV",
         "ref": "11.6 - 14.0",
         "unit": "%"
       },
       {
-        "name": "TLC (EDTA)",
+        "name": "TLC",
         "ref": "4.0 - 11.0",
         "unit": "10^3/uL"
       },
@@ -46,6 +54,26 @@
         "name": "Platelets (PLT) (EDTA)",
         "ref": "150.000 - 400.000",
         "unit": "/cmm"
+      },
+      {
+        "name": "PDW",
+        "ref": "",
+        "unit": "fL"
+      },
+      {
+        "name": "MPV",
+        "ref": "",
+        "unit": "fL"
+      },
+      {
+        "name": "P-LCR",
+        "ref": "",
+        "unit": "%"
+      },
+      {
+        "name": "PCT",
+        "ref": "",
+        "unit": "%"
       },
       {
         "name": "Neutrophils%",
@@ -96,6 +124,16 @@
         "name": "Monocyte#",
         "ref": "0.20 - 1.00",
         "unit": "x10^3/ul"
+      },
+      {
+        "name": "IG#",
+        "ref": "",
+        "unit": "10^3/uL"
+      },
+      {
+        "name": "IG%",
+        "ref": "",
+        "unit": "%"
       }
     ],
     "كيمياء الدم (Chemistry)": [
@@ -142,6 +180,7 @@
       {
         "name": "Uric Acid(Serum)",
         "ref": "2.6 - 6.0",
+        "ref_male": "3.5 - 7.2",
         "unit": "mg/dL"
       },
       {
@@ -177,8 +216,13 @@
         "unit": "%"
       },
       {
+        "name": "Sodium (Na+)",
+        "ref": "",
+        "unit": "mmol/L"
+      },
+      {
         "name": "Ca (Ionized)",
-        "ref": "dd",
+        "ref": "",
         "unit": "mmol/L"
       },
       {
@@ -260,5 +304,5 @@
       }
     ]
   },
-  "defaults_version": 2
+  "defaults_version": 4
 }
