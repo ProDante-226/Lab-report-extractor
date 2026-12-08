@@ -9,4 +9,5 @@ python app.py
 
 ## بناء ملف exe
 شغّل build.bat ثم انسخ مجلد easyocr_models إلى dist\LabReport\
+
 ![واجهة التطبيق](055714.png)
