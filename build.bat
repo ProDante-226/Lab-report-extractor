@@ -32,9 +32,10 @@ if errorlevel 1 (
 )
 
 rem ---------- keep user data from the previous build (dist is deleted below) ----------
+rem Do NOT clear KEEP: if a previous build was interrupted after deleting dist,
+rem KEEP still holds the last good database/config and must survive.
 set "KEEP=%TEMP%\labreport_keep"
-rmdir /s /q "%KEEP%" 2>nul
-mkdir "%KEEP%"
+if not exist "%KEEP%" mkdir "%KEEP%"
 if exist dist\LabReport\templates_config.json copy /y dist\LabReport\templates_config.json "%KEEP%\" >nul
 if exist dist\LabReport\lab_results.db copy /y dist\LabReport\lab_results.db "%KEEP%\" >nul
 if exist dist\LabReport\easyocr_models xcopy /e /i /y /q dist\LabReport\easyocr_models "%KEEP%\easyocr_models" >nul
@@ -99,4 +100,87 @@ if defined ZIP_OK (
   echo        You can ZIP the folder dist\LabReport manually.
 )
 echo EXE folder: dist\LabReport\LabReport.exe
+
+rem ---------- Windows Setup (Inno Setup) ----------
+call :build_setup
+if errorlevel 1 (
+  echo.
+  echo [WARN] Windows Setup was not created.
+  echo        You can still use the portable ZIP above.
+) else (
+  echo.
+  echo Windows Setup created:
+  echo   %CD%\installer\LabReport-Setup.exe
+)
+
 pause
+exit /b 0
+
+rem ============================================================
+rem  Helpers
+rem ============================================================
+
+rem Find ISCC.exe (Inno Setup compiler): env override, common install
+rem folders (7/6, current user/all users), then PATH.
+:find_iscc
+set "ISCC="
+if defined INNO_SETUP_ISCC if exist "%INNO_SETUP_ISCC%" set "ISCC=%INNO_SETUP_ISCC%"
+if defined ISCC exit /b 0
+for %%D in (
+  "%LOCALAPPDATA%\Programs\Inno Setup 7"
+  "%LOCALAPPDATA%\Programs\Inno Setup 6"
+  "%ProgramFiles%\Inno Setup 7"
+  "%ProgramFiles%\Inno Setup 6"
+  "%ProgramFiles(x86)%\Inno Setup 6"
+) do (
+  if not defined ISCC if exist "%%~D\ISCC.exe" set "ISCC=%%~D\ISCC.exe"
+)
+if defined ISCC exit /b 0
+for /f "delims=" %%I in ('where iscc 2^>nul') do (
+  if not defined ISCC set "ISCC=%%I"
+)
+exit /b 0
+
+:build_setup
+if not exist installer.iss (
+  echo [WARN] installer.iss not found next to build.bat.
+  exit /b 1
+)
+if not exist dist\LabReport\LabReport.exe (
+  echo [WARN] dist\LabReport\LabReport.exe not found - skipping the Setup file.
+  exit /b 1
+)
+
+call :find_iscc
+if not defined ISCC (
+  echo.
+  echo Inno Setup was not found. It is required to create the Windows Setup file.
+  choice /c YN /n /m "Download and install Inno Setup 7 now for this user? [Y/N] "
+  if errorlevel 2 exit /b 1
+
+  set "INNO_DL=%TEMP%\innosetup-7.1.1-x64.exe"
+  if not exist "%INNO_DL%" (
+    echo Downloading Inno Setup 7...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe' -OutFile '%INNO_DL%' -UseBasicParsing } catch { exit 1 }"
+  )
+  if not exist "%INNO_DL%" (
+    echo [WARN] Could not download Inno Setup.
+    echo        Download it manually from https://jrsoftware.org/isdl.php
+    exit /b 1
+  )
+  echo Installing Inno Setup for the current user...
+  "%INNO_DL%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER
+  call :find_iscc
+)
+if not defined ISCC (
+  echo [WARN] Inno Setup is still not available.
+  echo        Install it from https://jrsoftware.org/isdl.php and run build.bat again.
+  exit /b 1
+)
+
+if not exist installer mkdir installer
+echo.
+echo Building Windows Setup with Inno Setup...
+"%ISCC%" /Qp installer.iss
+if errorlevel 1 exit /b 1
+exit /b 0

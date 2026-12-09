@@ -2,6 +2,7 @@
 build/
 dist/
 img/
+lab_results/
 test/
 HANDOFF/
 easyocr_models/
@@ -9,4 +10,8 @@ __pycache__/
 *.pyc
 *.pdf
 *.db
+backups/
+*.corrupt-*.json
 LabReport-Portable.zip
+installer/
+LabReport-Setup.exe

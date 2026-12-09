@@ -1,5 +1,5 @@
 {
-  "active_template": "غازات الدم (ABG)",
+  "active_template": "صورة الدم الكاملة (CBC)",
   "templates": {
     "كيمياء الدم (Chemistry)": [
       {
@@ -363,5 +363,6 @@
       }
     ]
   },
-  "defaults_version": 4
+  "defaults_version": 4,
+  "db_path": "D:\\dev\\Python 26\\New_Test\\python\\App\\Lab test\\backups\\lab_results-20261209-085008.db"
 }

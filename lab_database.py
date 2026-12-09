@@ -6,15 +6,62 @@
 مع دعم البحث بالاسم/الرقم وتحديد نطاق تاريخ الحفظ، والاستعراض والحذف.
 """
 
+import base64
+import glob
 import hashlib
 import hmac
+import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
+
+try:  # فك السجلات القديمة فقط (DPAPI)؛ القاعدة الجديدة تُحفظ كنص عادي مشترك
+    import win32crypt
+except Exception:  # pragma: no cover - بيئات غير ويندوز
+    win32crypt = None
 
 DB_FILENAME = "lab_results.db"
 DATE_FMT = "%Y-%m-%d"
 DATETIME_FMT = "%Y-%m-%d %H:%M:%S"
+
+# وضع القاعدة المشتركة: تُحفظ البيانات كنص عادي داخل ملف SQLite ليُقرأ من أي جهاز/حساب دون قيود.
+# البادئة القديمة تبقى مقبولة عند القراءة فقط، حتى لا تُفقد سجلات قديمة أنشئت قبل هذا التغيير.
+ENC_PREFIX = "dpapi1:"
+_ENC_ENTROPY = b"LabReport-OCR/patient-data/v1"
+_ENC_DESCRIPTION = "LabReport patient data"
+
+
+class DataProtectionError(RuntimeError):
+    """توافقية فقط: لا تُرفع أثناء التشغيل العادي للقاعدة المشتركة غير المشفّرة."""
+
+
+def _protect_text(text: str) -> str:
+    """حفظ النص كما هو (بدون تشفير) لضمان فتح القاعدة من أي جهاز/حساب."""
+    return str(text or "")
+
+
+def _try_unprotect_text(text: str):
+    """محاولة فك نص DPAPI قديم. يرجع (ok, value). لا يرفع استثناء."""
+    text = str(text or "")
+    if not text.startswith(ENC_PREFIX):
+        return True, text
+    if win32crypt is None:
+        return False, text
+    try:
+        payload = base64.b64decode(text[len(ENC_PREFIX):].encode("ascii"))
+        _desc, data = win32crypt.CryptUnprotectData(payload, _ENC_ENTROPY, None, None, 0)
+        return True, data.decode("utf-8")
+    except Exception:
+        return False, text
+
+
+def _unprotect_text(text: str) -> str:
+    """قراءة النص العادي. السجلات القديمة المشفّرة DPAPI تُفك إن أمكن.
+    إذا تعذر الفك (جهاز/حساب آخر) نُرجع فارغًا دون أي خطأ حتى تبقى القاعدة قابلة للفتح بلا قيود."""
+    ok, value = _try_unprotect_text(text)
+    if ok:
+        return value
+    return ""
 
 # حقول بيانات المريض التي تُحفظ كما هي في القاعدة
 PATIENT_FIELDS = (
@@ -52,7 +99,11 @@ CREATE TABLE IF NOT EXISTS reports (
     operator_name     TEXT NOT NULL DEFAULT '',
     operator_info     TEXT NOT NULL DEFAULT '',
     template          TEXT NOT NULL DEFAULT '',
-    created_at        TEXT NOT NULL
+    created_at        TEXT NOT NULL,
+    deleted_at        TEXT NOT NULL DEFAULT '',
+    deleted_by        TEXT NOT NULL DEFAULT '',
+    secure_blob       TEXT NOT NULL DEFAULT '',
+    tests_count       INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS report_tests (
@@ -90,12 +141,26 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     salt          TEXT NOT NULL,
     display_name  TEXT NOT NULL DEFAULT '',
-    role          TEXT NOT NULL DEFAULT 'user',
-    created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL
+    role            TEXT NOT NULL DEFAULT 'user',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until    TEXT NOT NULL DEFAULT '',
+    pbkdf2_rounds   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_username ON users(username);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    action        TEXT NOT NULL DEFAULT '',
+    report_id     INTEGER NOT NULL DEFAULT 0,
+    username      TEXT NOT NULL DEFAULT '',
+    details       TEXT NOT NULL DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
 """
 
 
@@ -105,6 +170,7 @@ class LabDatabase:
     def __init__(self, db_path: str):
         self.db_path = db_path
         self._conn = None
+        self._patient_cache: dict = {}  # ذاكرة مؤقتة لبيانات المرضى المفكوكة (تسريع البحث)
         self.connect()
 
     # ------------------------------------------------------------------
@@ -118,14 +184,45 @@ class LabDatabase:
         if parent and not os.path.isdir(parent):
             os.makedirs(parent, exist_ok=True)
 
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=30)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 30000")
         conn.executescript(_SCHEMA)
-        self._migrate(conn)
-        conn.commit()
+        try:
+            self._migrate(conn)
+            self._protect_existing(conn)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            conn.close()
+            raise
         self._conn = conn
         return conn
+
+    def set_path(self, db_path: str) -> None:
+        """تبديل ملف قاعدة البيانات (للاستخدام مع قاعدة مشتركة على الشبكة/مجلد آخر)."""
+        raw_path = str(db_path or "").strip()
+        if not raw_path:
+            raise ValueError("مسار قاعدة البيانات فارغ.")
+        new_path = os.path.abspath(raw_path)
+        old_path = self.db_path
+        if os.path.normcase(os.path.abspath(old_path)) == os.path.normcase(new_path):
+            self.db_path = new_path
+            return
+        self.close()
+        self.db_path = new_path
+        try:
+            self.connect()
+        except Exception:
+            # محاولة الرجوع للمسار السابق حتى لا يترك البرنامج بلا قاعدة
+            self.close()
+            self.db_path = old_path
+            try:
+                self.connect()
+            except Exception:
+                pass
+            raise
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
@@ -137,6 +234,10 @@ class LabDatabase:
             "lab_manager": "TEXT NOT NULL DEFAULT ''",
             "operator_name": "TEXT NOT NULL DEFAULT ''",
             "operator_info": "TEXT NOT NULL DEFAULT ''",
+            "deleted_at": "TEXT NOT NULL DEFAULT ''",
+            "deleted_by": "TEXT NOT NULL DEFAULT ''",
+            "secure_blob": "TEXT NOT NULL DEFAULT ''",
+            "tests_count": "INTEGER NOT NULL DEFAULT 0",
         }
         for column, ddl in new_columns.items():
             if column not in existing:
@@ -146,44 +247,180 @@ class LabDatabase:
         if "price" not in test_columns:
             conn.execute("ALTER TABLE report_tests ADD COLUMN price TEXT NOT NULL DEFAULT ''")
 
+        user_columns = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        user_new_columns = {
+            "failed_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "locked_until": "TEXT NOT NULL DEFAULT ''",
+            "pbkdf2_rounds": "INTEGER NOT NULL DEFAULT 0",
+        }
+        for column, ddl in user_new_columns.items():
+            if column not in user_columns:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {column} {ddl}")
+
+        # ضمان وجود مدير واحد على الأقل: أول حساب أُنشئ يُرقّى تلقائيًا إلى مدير
+        has_admin = conn.execute(
+            "SELECT 1 FROM users WHERE role = 'admin' LIMIT 1"
+        ).fetchone()
+        if has_admin is None:
+            first_user = conn.execute(
+                "SELECT id FROM users ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            if first_user is not None:
+                conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (first_user[0],))
+
+    # ------------------------------------------------------------------
+    # توافقية السجلات القديمة (DPAPI) + القاعدة المشتركة غير المشفّرة
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _pack_secure(patient: dict, tests) -> str:
+        """تخزين بيانات المريض والتحاليل في كتلة واحدة كنص عادي (قاعدة مشتركة بلا قيود)."""
+        payload = {
+            "patient": {k: str(patient.get(k, "") or "") for k in PATIENT_FIELDS},
+            "tests": [list(row) for row in (tests or [])],
+        }
+        return json.dumps(payload, ensure_ascii=False)
+
+    @staticmethod
+    def _unpack_secure(blob: str):
+        if not blob:
+            return {}, []
+        try:
+            payload = json.loads(_unprotect_text(blob))
+        except Exception:
+            # قاعدة/سجل غير قابل للقراءة على هذا الجهاز: لا نمنع فتح القاعدة.
+            return {}, []
+        if not isinstance(payload, dict):
+            return {}, []
+        patient = payload.get("patient") or {}
+        tests = [tuple(row) for row in (payload.get("tests") or []) if isinstance(row, (list, tuple))]
+        if not isinstance(patient, dict):
+            patient = {}
+        return patient, tests
+
+    def _try_legacy_patient(self, row):
+        """محاولة قراءة حقول المريض القديمة. ترجع (ok, patient) دون تعديل القاعدة."""
+        patient = {}
+        ok = True
+        for field in PATIENT_FIELDS:
+            good, value = _try_unprotect_text(row[field] or "")
+            if not good:
+                ok = False
+            patient[field] = value
+        return ok, patient
+
+    def _legacy_patient(self, row) -> dict:
+        _ok, patient = self._try_legacy_patient(row)
+        return patient
+
+    def _patient_from_row(self, row) -> dict:
+        """بيانات المريض مع ذاكرة مؤقتة لتسريع البحث المتكرر."""
+        report_id = row["id"]
+        cached = self._patient_cache.get(report_id)
+        if cached is not None:
+            return cached
+        if (row["secure_blob"] or "").strip():
+            patient, _tests = self._unpack_secure(row["secure_blob"])
+            patient = {k: patient.get(k, "") for k in PATIENT_FIELDS}
+        else:
+            patient = self._legacy_patient(row)
+        self._patient_cache[report_id] = patient
+        return patient
+
+    def _protect_existing(self, conn: sqlite3.Connection) -> None:
+        """ترحيل السجلات القديمة إلى صيغة قاعدة مشتركة غير مشفّرة، مرة واحدة عند الاتصال."""
+        rows = conn.execute("SELECT * FROM reports WHERE secure_blob = ''").fetchall()
+        blank = ", ".join(f"{field} = ''" for field in PATIENT_FIELDS)
+        for row in rows:
+            patient_ok, patient = self._try_legacy_patient(row)
+            tests = conn.execute(
+                "SELECT name, value, ref, unit, price FROM report_tests "
+                "WHERE report_id = ? ORDER BY position, id",
+                (row["id"],),
+            ).fetchall()
+            test_rows = []
+            tests_ok = True
+            for t in tests:
+                name_ok, name = _try_unprotect_text(t["name"] or "")
+                value_ok, value = _try_unprotect_text(t["value"] or "")
+                tests_ok = tests_ok and name_ok and value_ok
+                test_rows.append((name, value, t["ref"] or "", t["unit"] or "", t["price"] or ""))
+
+            # سجل قديم مشفّر بحساب/جهاز آخر: لا نلمس صفوفه ولا نحذفها؛ يبقى فتح القاعدة ممكنًا
+            # ويمكن ترحيله لاحقًا عند تشغيل البرنامج على الجهاز الأصلي.
+            if not patient_ok or not tests_ok:
+                continue
+
+            blob = self._pack_secure(patient, test_rows)
+            conn.execute(
+                f"UPDATE reports SET secure_blob = ?, tests_count = ?, {blank} WHERE id = ?",
+                (blob, len(test_rows), row["id"]),
+            )
+            # لم تعد هناك حاجة لصفوف التحاليل النصية بعد تخزينها داخل الكتلة الموحّدة
+            conn.execute("DELETE FROM report_tests WHERE report_id = ?", (row["id"],))
+
+        # تطبيع البادئات القديمة في secure_blob الموجودة إلى نص عادي قابل للقراءة على أي جهاز
+        # (فقط إن أمكن فكها هنا؛ لا نلمس سجلات مشفّرة بحساب آخر حتى لا نتلفها)
+        encrypted = conn.execute(
+            "SELECT id, secure_blob FROM reports WHERE secure_blob LIKE ?",
+            (ENC_PREFIX + "%",),
+        ).fetchall()
+        for row in encrypted:
+            ok, plain = _try_unprotect_text(row["secure_blob"])
+            if ok and plain:
+                conn.execute(
+                    "UPDATE reports SET secure_blob = ? WHERE id = ?", (plain, row["id"])
+                )
+
+        # تطبيع أسماء المرضى في سجل الطباعة وتفاصيل سجل التدقيق القديمة
+        for table, column in (("print_log", "patient_name"), ("audit_log", "details")):
+            old_rows = conn.execute(
+                f"SELECT id, {column} AS value FROM {table} "
+                f"WHERE {column} LIKE ?",
+                (ENC_PREFIX + "%",),
+            ).fetchall()
+            for old in old_rows:
+                ok, plain = _try_unprotect_text(old["value"])
+                if ok:
+                    conn.execute(
+                        f"UPDATE {table} SET {column} = ? WHERE id = ?",
+                        (plain, old["id"]),
+                    )
+
     def close(self) -> None:
         if self._conn is not None:
             try:
                 self._conn.close()
             finally:
                 self._conn = None
+                self._patient_cache.clear()
 
     # ------------------------------------------------------------------
     # الحفظ
     # ------------------------------------------------------------------
     def save_report(self, patient: dict, rows, template: str = "", created_at: str = None) -> int:
-        """حفظ سجل جديد. rows = [(name, value, ref, unit, price), ...]. يرجع رقم السجل."""
+        """حفظ سجل جديد. rows = [(name, value, ref, unit, price), ...]. يرجع رقم السجل.
+        تُخزَّن بيانات المريض والتحاليل في كتلة JSON واحدة قابلة للقراءة من أي جهاز/حساب."""
         conn = self.connect()
         created = created_at or datetime.now().strftime(DATETIME_FMT)
         data = {k: str(patient.get(k, "") or "").strip() for k in PATIENT_FIELDS}
 
-        columns = ", ".join(PATIENT_FIELDS) + ", template, created_at"
-        placeholders = ", ".join("?" for _ in PATIENT_FIELDS) + ", ?, ?"
-        params = [data[k] for k in PATIENT_FIELDS] + [template or "", created]
-
         tests = []
-        for i, row in enumerate(rows or []):
+        for row in rows or []:
             name, value, ref, unit, price = (list(row) + ["", "", "", "", ""])[:5]
             tests.append(
-                (i, str(name or "").strip(), str(value or "").strip(),
+                (str(name or "").strip(), str(value or "").strip(),
                  str(ref or "").strip(), str(unit or "").strip(), str(price or "").strip())
             )
 
+        blob = self._pack_secure(data, tests)
         with conn:
-            cur = conn.execute(f"INSERT INTO reports ({columns}) VALUES ({placeholders})", params)
+            cur = conn.execute(
+                "INSERT INTO reports (template, created_at, secure_blob, tests_count) "
+                "VALUES (?, ?, ?, ?)",
+                (template or "", created, blob, len(tests)),
+            )
             report_id = int(cur.lastrowid)
-            if tests:
-                conn.executemany(
-                    "INSERT INTO report_tests (report_id, position, name, value, ref, unit, price) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    [(report_id, pos, name, value, ref, unit, price)
-                     for pos, name, value, ref, unit, price in tests],
-                )
+        self._patient_cache[report_id] = data
         return report_id
 
     # ------------------------------------------------------------------
@@ -195,11 +432,13 @@ class LabDatabase:
         query: نص موحّد يُبحث به في اسم المريض أو الرقم أو الرقم القومي أو رقم الفاتورة أو رقم المعمل.
         name/number: حقول بحث منفصلة (متوافقة مع الاستخدام القديم).
         date_from/date_to: نطاق تاريخ الحفظ بصيغة YYYY-MM-DD (اختياري).
-        order: name | newest | oldest | number."""
+        order: name | newest | oldest | number.
+        ملاحظة: بيانات المرضى داخل كتلة JSON، لذلك تتم التصفية والترتيب داخل بايثون."""
         conn = self.connect()
         sql = [
-            "SELECT r.*, (SELECT COUNT(*) FROM report_tests t WHERE t.report_id = r.id) AS tests_count",
-            "FROM reports r WHERE 1 = 1",
+            "SELECT r.*, (SELECT COUNT(*) FROM report_tests t WHERE t.report_id = r.id) "
+            "AS legacy_tests_count",
+            "FROM reports r WHERE r.deleted_at = ''",
         ]
         args = []
 
@@ -209,19 +448,6 @@ class LabDatabase:
         date_from = (date_from or "").strip()
         date_to = (date_to or "").strip()
 
-        if name:
-            sql.append("AND r.patient_name LIKE ?")
-            args.append(f"%{name}%")
-        if number:
-            sql.append("AND (r.patient_no LIKE ? OR r.lab_no LIKE ? OR r.national_id LIKE ? OR r.invoice_no LIKE ?)")
-            args.extend([f"%{number}%"] * 4)
-        if query:
-            like = f"%{query}%"
-            sql.append(
-                "AND (r.patient_name LIKE ? OR r.patient_no LIKE ? OR r.lab_no LIKE ? "
-                "OR r.national_id LIKE ? OR r.invoice_no LIKE ?)"
-            )
-            args.extend([like] * 5)
         if date_from:
             sql.append("AND date(r.created_at) >= date(?)")
             args.append(date_from)
@@ -229,39 +455,84 @@ class LabDatabase:
             sql.append("AND date(r.created_at) <= date(?)")
             args.append(date_to)
 
-        order_sql = {
-            "name": "r.patient_name COLLATE NOCASE ASC, r.id DESC",
-            "oldest": "r.id ASC",
-            "number": "r.patient_no COLLATE NOCASE ASC, r.id DESC",
-        }.get(order, "r.id DESC")
-        sql.append(f"ORDER BY {order_sql}")
-
         result = conn.execute(" ".join(sql), args).fetchall()
-        return [dict(r) for r in result]
+
+        query_key = query.casefold()
+        name_key = name.casefold()
+        number_key = number.casefold()
+        number_fields = ("patient_no", "lab_no", "national_id", "invoice_no")
+        query_fields = ("patient_name",) + number_fields
+
+        keyed = []
+        for row in result:
+            patient = self._patient_from_row(row)
+            if name_key and name_key not in (patient.get("patient_name") or "").casefold():
+                continue
+            if number_key and not any(
+                number_key in (patient.get(field) or "").casefold() for field in number_fields
+            ):
+                continue
+            if query_key and not any(
+                query_key in (patient.get(field) or "").casefold() for field in query_fields
+            ):
+                continue
+
+            data = dict(row)
+            data.update(patient)
+            legacy_count = int(data.pop("legacy_tests_count", 0) or 0)
+            data["tests_count"] = int(row["tests_count"] or 0) or legacy_count
+
+            if order == "name":
+                sort_key = ((patient.get("patient_name") or "").casefold(), -int(row["id"]))
+            elif order == "number":
+                sort_key = ((patient.get("patient_no") or "").casefold(), -int(row["id"]))
+            elif order == "oldest":
+                sort_key = (int(row["id"]),)
+            else:
+                sort_key = (-int(row["id"]),)
+            keyed.append((sort_key, data))
+
+        keyed.sort(key=lambda item: item[0])
+        return [data for _key, data in keyed]
 
     def get_report(self, report_id: int):
         """يرجع سجلًا كاملًا: {'patient', 'rows', 'template', 'created_at', 'id'} أو None."""
         conn = self.connect()
-        row = conn.execute("SELECT * FROM reports WHERE id = ?", (int(report_id),)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (int(report_id),)
+        ).fetchone()
         if row is None:
             return None
 
-        tests = conn.execute(
-            "SELECT name, value, ref, unit, price FROM report_tests "
-            "WHERE report_id = ? ORDER BY position, id",
-            (int(report_id),),
-        ).fetchall()
+        if (row["secure_blob"] or "").strip():
+            patient, tests = self._unpack_secure(row["secure_blob"])
+            patient = {k: patient.get(k, "") for k in PATIENT_FIELDS}
+            self._patient_cache[row["id"]] = patient
+        else:
+            patient = self._legacy_patient(row)
+            legacy = conn.execute(
+                "SELECT name, value, ref, unit, price FROM report_tests "
+                "WHERE report_id = ? ORDER BY position, id",
+                (int(report_id),),
+            ).fetchall()
+            tests = [
+                (_unprotect_text(t["name"] or ""), _unprotect_text(t["value"] or ""),
+                 t["ref"] or "", t["unit"] or "", t["price"] or "")
+                for t in legacy
+            ]
 
         return {
             "id": row["id"],
-            "patient": {k: row[k] for k in PATIENT_FIELDS},
-            "rows": [(t["name"], t["value"], t["ref"], t["unit"], t["price"]) for t in tests],
+            "patient": patient,
+            "rows": tests,
             "template": row["template"],
             "created_at": row["created_at"],
         }
 
     def count(self) -> int:
-        return int(self.connect().execute("SELECT COUNT(*) FROM reports").fetchone()[0])
+        return int(self.connect().execute(
+            "SELECT COUNT(*) FROM reports WHERE deleted_at = ''"
+        ).fetchone()[0])
 
     # ------------------------------------------------------------------
     # سجل الطباعة
@@ -273,7 +544,7 @@ class LabDatabase:
         for report_id, patient_name in reports or []:
             items.append((
                 int(report_id or 0),
-                str(patient_name or "").strip(),
+                _protect_text(str(patient_name or "").strip()),
                 str(print_type or "").strip(),
                 str(operator or "").strip(),
                 created,
@@ -294,18 +565,40 @@ class LabDatabase:
         rows = conn.execute(
             "SELECT * FROM print_log ORDER BY id DESC LIMIT ?", (int(limit),)
         ).fetchall()
-        return [dict(r) for r in rows]
+        result = []
+        for row in rows:
+            data = dict(row)
+            data["patient_name"] = _unprotect_text(data.get("patient_name") or "")
+            result.append(data)
+        return result
 
     # ------------------------------------------------------------------
     # حسابات المستخدمين (تسجيل الدخول والتوثيق)
     # ------------------------------------------------------------------
-    PBKDF2_ROUNDS = 120_000
+    PBKDF2_ROUNDS = 390_000          # المعيار الحالي، والترقية تلقائية عند أول دخول ناجح
+    LEGACY_PBKDF2_ROUNDS = 120_000   # الحسابات القديمة (قبل تخزين عدد الجولات)
+    PASSWORD_MIN_LENGTH = 4
+    PASSWORD_MAX_LENGTH = 128
+    MAX_FAILED_ATTEMPTS = 5
+    LOCKOUT_MINUTES = 15
+    # اجعلها False لإعادة قصر الحذف على المدير فقط
+    ALLOW_USER_DELETE = True
 
     @classmethod
-    def _hash_password(cls, password: str, salt_hex: str) -> str:
+    def _hash_password(cls, password: str, salt_hex: str, rounds: int = None) -> str:
         return hashlib.pbkdf2_hmac(
-            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex), cls.PBKDF2_ROUNDS
+            "sha256", password.encode("utf-8"), bytes.fromhex(salt_hex),
+            int(rounds or cls.PBKDF2_ROUNDS),
         ).hex()
+
+    @classmethod
+    def _validate_password(cls, username: str, password: str) -> None:
+        """سياسة مبسّطة لسرعة العمل: 4 أحرف على الأقل، ويُقبل أي مزيج بما في ذلك الأرقام فقط."""
+        password = password or ""
+        if len(password) < cls.PASSWORD_MIN_LENGTH:
+            raise ValueError(f"كلمة المرور يجب أن تكون {cls.PASSWORD_MIN_LENGTH} أحرف على الأقل.")
+        if len(password) > cls.PASSWORD_MAX_LENGTH:
+            raise ValueError(f"كلمة المرور يجب ألا تتجاوز {cls.PASSWORD_MAX_LENGTH} حرفًا.")
 
     @staticmethod
     def _public_user(row) -> dict:
@@ -343,62 +636,135 @@ class LabDatabase:
         password = password or ""
         display_name = (display_name or "").strip()
         role = (role or "user").strip() or "user"
+        # أول حساب في النظام يصبح مديرًا حتى توجد صلاحية حذف واحدة على الأقل
+        if role == "user" and self.count_users() == 0:
+            role = "admin"
 
         if len(username) < 3:
             raise ValueError("اسم المستخدم يجب أن يكون 3 أحرف على الأقل.")
-        if len(password) < 4:
-            raise ValueError("كلمة المرور يجب أن تكون 4 أحرف على الأقل.")
+        self._validate_password(username, password)
         if self.get_user(username) is not None:
             raise ValueError("اسم المستخدم مستخدم بالفعل.")
 
         salt = os.urandom(16).hex()
-        pwd_hash = self._hash_password(password, salt)
+        pwd_hash = self._hash_password(password, salt, self.PBKDF2_ROUNDS)
         now = datetime.now().strftime(DATETIME_FMT)
         conn = self.connect()
         try:
             with conn:
                 conn.execute(
                     "INSERT INTO users (username, password_hash, salt, display_name, role, "
-                    "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (username, pwd_hash, salt, display_name, role, now, now),
+                    "created_at, updated_at, pbkdf2_rounds) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (username, pwd_hash, salt, display_name, role, now, now, self.PBKDF2_ROUNDS),
                 )
         except sqlite3.IntegrityError as exc:
             raise ValueError("اسم المستخدم مستخدم بالفعل.") from exc
+        self.log_audit("user_create", 0, username, f"إنشاء حساب ({role})")
         return self.get_user(username)
 
-    def verify_user(self, username: str, password: str):
-        """يتحقق من بيانات الدخول. يرجع بيانات الحساب أو None."""
+    def authenticate(self, username: str, password: str, record_login: bool = True):
+        """التحقق من بيانات الدخول مع عدّ المحاولات وقفل الحساب مؤقتًا.
+        يرجع (بيانات الحساب أو None، رسالة الخطأ أو '')."""
         username = (username or "").strip()
         if not username:
-            return None
-        row = self.connect().execute(
+            return None, "أدخل اسم المستخدم."
+        conn = self.connect()
+        row = conn.execute(
             "SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username,)
         ).fetchone()
         if row is None:
-            return None
-        expected = row["password_hash"]
-        actual = self._hash_password(password or "", row["salt"])
-        if not hmac.compare_digest(expected, actual):
-            return None
-        return self._public_user(row)
+            return None, "اسم المستخدم أو كلمة المرور غير صحيحة."
+
+        now = datetime.now()
+        failed = int(row["failed_attempts"] or 0)
+        locked_until = (row["locked_until"] or "").strip()
+        if locked_until:
+            try:
+                until = datetime.strptime(locked_until, DATETIME_FMT)
+            except ValueError:
+                until = None
+            if until and until > now:
+                minutes = max(1, int((until - now).total_seconds() + 59) // 60)
+                return None, f"الحساب مقفل مؤقتًا. حاول بعد {minutes} دقيقة."
+            # انتهى القفل: تصفير العداد قبل المتابعة
+            failed = 0
+            with conn:
+                conn.execute(
+                    "UPDATE users SET failed_attempts = 0, locked_until = '' WHERE id = ?",
+                    (row["id"],),
+                )
+
+        rounds = int(row["pbkdf2_rounds"] or 0) or self.LEGACY_PBKDF2_ROUNDS
+        actual = self._hash_password(password or "", row["salt"], rounds)
+        if not hmac.compare_digest(row["password_hash"], actual):
+            failed += 1
+            if failed >= self.MAX_FAILED_ATTEMPTS:
+                until = (now + timedelta(minutes=self.LOCKOUT_MINUTES)).strftime(DATETIME_FMT)
+                with conn:
+                    conn.execute(
+                        "UPDATE users SET failed_attempts = 0, locked_until = ? WHERE id = ?",
+                        (until, row["id"]),
+                    )
+                self.log_audit(
+                    "lockout", 0, username,
+                    f"قفل الحساب {self.LOCKOUT_MINUTES} دقيقة بعد {failed} محاولات دخول خاطئة.",
+                )
+                return None, (
+                    f"تم قفل الحساب مؤقتًا لمدة {self.LOCKOUT_MINUTES} دقيقة بسبب تكرار المحاولات الخاطئة."
+                )
+            with conn:
+                conn.execute(
+                    "UPDATE users SET failed_attempts = ? WHERE id = ?", (failed, row["id"])
+                )
+            self.log_audit(
+                "login_failed", 0, username,
+                f"محاولة دخول خاطئة ({failed}/{self.MAX_FAILED_ATTEMPTS}).",
+            )
+            remaining = self.MAX_FAILED_ATTEMPTS - failed
+            return None, f"اسم المستخدم أو كلمة المرور غير صحيحة. المحاولات المتبقية: {remaining}."
+
+        # نجاح الدخول: تصفير العدّاد وترقية التشفير القديم تلقائيًا
+        updates = ["failed_attempts = 0", "locked_until = ''"]
+        params = []
+        if rounds != self.PBKDF2_ROUNDS:
+            updates.append("password_hash = ?")
+            params.append(self._hash_password(password, row["salt"], self.PBKDF2_ROUNDS))
+            updates.append("pbkdf2_rounds = ?")
+            params.append(self.PBKDF2_ROUNDS)
+        updates.append("updated_at = ?")
+        params.append(now.strftime(DATETIME_FMT))
+        params.append(row["id"])
+        with conn:
+            conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
+        if record_login:
+            self.log_audit("login", 0, username, "")
+        return self._public_user(row), ""
+
+    def verify_user(self, username: str, password: str):
+        """يتحقق من بيانات الدخول. يرجع بيانات الحساب أو None (يحترم القفل المؤقت)."""
+        user, _error = self.authenticate(username, password, record_login=False)
+        return user
 
     def update_user(self, username: str, current_password: str, new_username: str = None,
                     display_name: str = None):
         """تعديل الحساب بعد التحقق من كلمة المرور الحالية. يرجع بيانات الحساب المحدثة."""
-        user = self.verify_user(username, current_password)
+        user, error = self.authenticate(username, current_password, record_login=False)
         if user is None:
-            raise ValueError("اسم المستخدم أو كلمة المرور غير صحيحة.")
+            raise ValueError(error or "اسم المستخدم أو كلمة المرور غير صحيحة.")
 
         updates, params = [], []
+        # اسم المستخدم الجديد فارغ = لا تغيير (كان يرفع خطأ ويُفشل تعديل الاسم أو الاسم المعروض)
         if new_username is not None:
             new_username = new_username.strip()
-            if len(new_username) < 3:
-                raise ValueError("اسم المستخدم الجديد يجب أن يكون 3 أحرف على الأقل.")
             if new_username and new_username.lower() != user["username"].lower():
+                if len(new_username) < 3:
+                    raise ValueError("اسم المستخدم الجديد يجب أن يكون 3 أحرف على الأقل.")
                 if self.get_user(new_username) is not None:
                     raise ValueError("اسم المستخدم الجديد مستخدم بالفعل.")
                 updates.append("username = ?")
                 params.append(new_username)
+            elif not new_username:
+                new_username = None
         if display_name is not None:
             updates.append("display_name = ?")
             params.append(display_name.strip())
@@ -411,30 +777,126 @@ class LabDatabase:
         conn = self.connect()
         with conn:
             conn.execute(f"UPDATE users SET {', '.join(updates)} WHERE id = ?", params)
-        return self.get_user(new_username or user["username"])
+        actor = new_username or user["username"]
+        self.log_audit("user_update", 0, actor, "تعديل بيانات الحساب.")
+        return self.get_user(actor)
 
     def change_password(self, username: str, old_password: str, new_password: str) -> bool:
-        user = self.verify_user(username, old_password)
+        user, error = self.authenticate(username, old_password, record_login=False)
         if user is None:
-            raise ValueError("اسم المستخدم أو كلمة المرور الحالية غير صحيحة.")
-        if len(new_password or "") < 4:
-            raise ValueError("كلمة المرور الجديدة يجب أن تكون 4 أحرف على الأقل.")
+            raise ValueError(error or "اسم المستخدم أو كلمة المرور الحالية غير صحيحة.")
+        self._validate_password(user["username"], new_password or "")
 
         salt = os.urandom(16).hex()
-        pwd_hash = self._hash_password(new_password, salt)
+        pwd_hash = self._hash_password(new_password, salt, self.PBKDF2_ROUNDS)
         conn = self.connect()
         with conn:
             conn.execute(
-                "UPDATE users SET password_hash = ?, salt = ?, updated_at = ? WHERE id = ?",
-                (pwd_hash, salt, datetime.now().strftime(DATETIME_FMT), user["id"]),
+                "UPDATE users SET password_hash = ?, salt = ?, pbkdf2_rounds = ?, updated_at = ? "
+                "WHERE id = ?",
+                (pwd_hash, salt, self.PBKDF2_ROUNDS,
+                 datetime.now().strftime(DATETIME_FMT), user["id"]),
             )
+        self.log_audit("password_change", 0, user["username"], "")
         return True
 
     # ------------------------------------------------------------------
-    # الحذف
+    # الحذف (منطقي) والتدقيق
     # ------------------------------------------------------------------
-    def delete_report(self, report_id: int) -> None:
+    def log_audit(self, action: str, report_id: int = 0, username: str = "",
+                  details: str = "") -> None:
+        """تسجيل عملية في سجل التدقيق."""
         conn = self.connect()
         with conn:
-            conn.execute("DELETE FROM report_tests WHERE report_id = ?", (int(report_id),))
-            conn.execute("DELETE FROM reports WHERE id = ?", (int(report_id),))
+            conn.execute(
+                "INSERT INTO audit_log (action, report_id, username, details, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (
+                    str(action or "").strip(),
+                    int(report_id or 0),
+                    str(username or "").strip(),
+                    _protect_text(str(details or "").strip()),
+                    datetime.now().strftime(DATETIME_FMT),
+                ),
+            )
+
+    def get_audit_log(self, limit: int = 500):
+        rows = self.connect().execute(
+            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            data["details"] = _unprotect_text(data.get("details") or "")
+            result.append(data)
+        return result
+
+    def delete_report(self, report_id: int, username: str = "", role: str = "user") -> bool:
+        """حذف منطقي: يخفي السجل ويبقيه في القاعدة مع تسجيل من حذفه.
+        متاح لكل مستخدم مسجّل افتراضيًا (ALLOW_USER_DELETE=True)، ويمكن قصره على المدير.
+        يرجع True إذا تم الحذف، وFalse إذا كان السجل غير موجود أو محذوفًا مسبقًا."""
+        if not self.ALLOW_USER_DELETE and (role or "").strip().lower() != "admin":
+            raise PermissionError("حذف السجلات متاح للمدير فقط.")
+        conn = self.connect()
+        row = conn.execute(
+            "SELECT * FROM reports WHERE id = ?", (int(report_id),)
+        ).fetchone()
+        if row is None or (row["deleted_at"] or "").strip():
+            return False
+        patient = self._patient_from_row(row)
+        now = datetime.now().strftime(DATETIME_FMT)
+        user = str(username or "").strip()
+        with conn:
+            conn.execute(
+                "UPDATE reports SET deleted_at = ?, deleted_by = ? WHERE id = ?",
+                (now, user, int(report_id)),
+            )
+            conn.execute(
+                "INSERT INTO audit_log (action, report_id, username, details, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("delete", int(report_id), user,
+                 _protect_text(f"حذف سجل المريض: {patient.get('patient_name') or '-'}"), now),
+            )
+        self._patient_cache.pop(int(report_id), None)
+        return True
+
+    # ------------------------------------------------------------------
+    # النسخ الاحتياطي
+    # ------------------------------------------------------------------
+    def _backup_dir(self) -> str:
+        base = os.path.dirname(os.path.abspath(self.db_path)) or "."
+        return os.path.join(base, "backups")
+
+    def create_backup(self, backup_dir: str = "", keep: int = 20) -> str:
+        """نسخة احتياطية متسقة عبر واجهة SQLite backup، مع الاحتفاظ بآخر keep نسخة."""
+        src = self.connect()
+        target_dir = backup_dir or self._backup_dir()
+        os.makedirs(target_dir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = os.path.join(target_dir, f"lab_results-{stamp}.db")
+        dst = sqlite3.connect(target)
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+        self._prune_backups(target_dir, keep)
+        return target
+
+    def auto_backup(self, keep: int = 20) -> str:
+        """نسخة احتياطية واحدة يوميًا عند بدء التشغيل. يرجع المسار أو '' إن وُجدت نسخة اليوم."""
+        target_dir = self._backup_dir()
+        today = datetime.now().strftime("%Y%m%d")
+        if glob.glob(os.path.join(target_dir, f"lab_results-{today}-*.db")):
+            return ""
+        return self.create_backup(target_dir, keep)
+
+    @staticmethod
+    def _prune_backups(backup_dir: str, keep: int) -> None:
+        if not keep or keep <= 0:
+            return
+        files = sorted(glob.glob(os.path.join(backup_dir, "lab_results-*.db")))
+        for old in files[:-keep]:
+            try:
+                os.remove(old)
+            except OSError:
+                pass

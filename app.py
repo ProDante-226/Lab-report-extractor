@@ -1,5 +1,4 @@
 import json
-import math
 import os
 import re
 import shutil
@@ -18,8 +17,6 @@ if sys.stderr is None:
 
 import arabic_reshaper
 import customtkinter as ctk
-import cv2
-import easyocr
 import fitz  # PyMuPDF
 from bidi.algorithm import get_display
 from PIL import Image, ImageOps, ImageTk
@@ -40,6 +37,27 @@ except ImportError:
     HAS_WIN32_PRINT = False
 
 from lab_database import LabDatabase
+from lab_ocr import (
+    LOW_CONFIDENCE,
+    build_candidate_names,
+    extract_value,
+    fix_decimal,
+    run_ocr_for_tests,
+    suspicious_note,
+)
+from lab_values import (
+    REF_RE,
+    canon,
+    format_value,
+    is_numeric_entry,
+    is_zero_value,
+    limit_decimals,
+    limit_ref_decimals,
+    normalize_digits,
+    normalize_ref,
+    split_ref,
+    to_number,
+)
 
 
 # ============================================================
@@ -83,13 +101,24 @@ def set_window_icon(win, delay: int = 300):
 
 
 CONFIG_FILE = os.path.join(BASE_DIR, "templates_config.json")
-MODEL_DIR = os.path.join(BASE_DIR, "easyocr_models")  # نماذج EasyOCR بجوار البرنامج
-READER = None
+DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # واجهة البرنامج: ويندوز (Tk) يشكّل العربية ويضبط اتجاهها تلقائيًا، لذلك الافتراضي False.
 # إذا ظهرت الحروف العربية منفصلة أو معكوسة في الواجهة غيّرها إلى True.
 GUI_RESHAPE = False
 UI_FONT = "Tahoma"  # خط يدعم العربية جيدًا في ويندوز
+
+def resolve_db_path(config_data: dict = None) -> str:
+    """مسار قاعدة البيانات من الإعدادات (يمكن أن يكون على شبكة/مجلد مشترك)، أو الافتراضي بجانب البرنامج."""
+    configured = ""
+    if isinstance(config_data, dict):
+        configured = str(config_data.get("db_path") or "").strip()
+    if configured:
+        # مسارات الشبكة/المطلقة تُستخدم كما هي؛ النسبية تُحل نسبة لمجلد البرنامج
+        if os.path.isabs(configured) or configured.startswith(("\\\\", "//")):
+            return os.path.normpath(configured)
+        return os.path.normpath(os.path.join(BASE_DIR, configured))
+    return os.path.normpath(DEFAULT_DB_FILE)
 
 # خطوط PDF (تُجرَّب بالترتيب). يمكنك وضع خط عربي بجانب البرنامج داخل مجلد fonts
 FONT_REGULAR_CANDIDATES = [
@@ -206,55 +235,10 @@ def draw_text(c, x, y, text, align="left", size=9.5, bold=False, max_w=None,
 
 
 # ============================================================
-# القوالب والمرادفات
+# القوالب
 # ============================================================
-SYNONYMS = {
-    "HGB": ["HGB", "HB", "Hemoglobin", "Haemoglobin"],
-    "HB": ["HB", "HGB", "Hemoglobin", "Haemoglobin"],
-    "WBC": ["WBC", "TLC", "Leukocytes"],
-    "TLC": ["TLC", "WBC", "Leukocytes"],
-    "RBC": ["RBC", "RBCs", "Erythrocytes"],
-    "RBCS": ["RBCs", "RBC", "Erythrocytes"],
-    "PLT": ["PLT", "Platelets", "Platelet"],
-    "HCT": ["HCT", "PCV", "Hematocrit"],
-    "PH": ["pH", "PH"],
-    "PCO2": ["pCO2", "PCO2", "PaCO2"],
-    "PO2": ["pO2", "PO2", "PaO2"],
-    "HCO3": ["HCO3", "HCO3-", "cHCO3-[p]", "cHCO3[p]", "cHCO3"],
-    "SO2": ["sO2", "SO2", "SpO2"],
-    "NA": ["Na", "Na+", "Nat"],
-    "K": ["K", "K+", "Kt"],
-    "ICA": ["iCa", "iCa++", "iCat+"],
-    "GLU": ["Glu", "Glucose"],
-    "LAC": ["Lac", "Lactate"],
-    "HEMOGLOBIN": ["Hb", "HGB", "Hemoglobin"],
-    "NEUTROPHILS%": ["NEUT%", "Neutrophils%"],
-    "LYMPHOCYTES%": ["LYMPH%", "Lymphocytes%"],
-    "EOSINOPHILS%": ["EO%", "Eosinophils%"],
-    "BASOPHILS%": ["BASO%", "Basophils%"],
-    "MONOCYTE%": ["MONO%", "Monocyte%"],
-    "NEUTROPHILS#": ["NEUT#", "Neutrophils#"],
-    "LYMPHOCYTES#": ["LYMPH#", "Lymphocytes#"],
-    "EOSINOPHILS#": ["EO#", "Eosinophils#"],
-    "BASOPHILS#": ["BASO#", "Basophils#"],
-    "MONOCYTE#": ["MONO#", "Monocyte#"],
-    "CA (IONIZED)": ["iCa++", "iCa", "iCat+", "Ca (Ionized)"],
-    "CHCO3- ABG": ["cHCO3-[p]", "cHCO3-", "HCO3"],
-    "CTCO2": ["cTCO2[p]", "cTCO2", "TCO2"],
-    "BASE DEFICIT": ["BE", "BE-B"],
-}
+# ملاحظة: لا تُفرض منازل عشرية على النتائج المستخرجة، لأن التقريب قد يغيّر القيمة الطبية.
 
-# تحاليل تُعرض بمنزلتين عشريتين / بدون كسور (الباقي بمنزلة واحدة)
-TWO_DECIMALS = {
-    "ph", "k", "ica", "nca", "tca",
-    # عدّ مطلق / PCT / IG: الجهاز يعرضها بمنزلتين (0.04 تصبح 0.0 لو قُرّبت لمنزلة واحدة)
-    "pct", "ig#",
-    "neutrophils#", "lymphocytes#", "monocyte#", "eosinophils#", "basophils#",
-    "neut#", "lymph#", "mono#", "eo#", "baso#",
-}
-NO_DECIMALS = {"na", "cl"}
-# تحاليل أرقامها صحيحة عادةً: لا يُصلَح لها موضع النقطة تلقائيًا
-INTEGER_TESTS = {"plt", "platelets", "platelet"}
 
 DEFAULTS_VERSION = 4  # رفع الرقم يضيف القوالب الافتراضية الجديدة مرة واحدة دون المساس بقوالبك
 
@@ -346,14 +330,25 @@ CBC_EXTRAS = [
 
 def load_saved_config() -> dict:
     data = None
+    corrupt = False
     if os.path.exists(CONFIG_FILE):
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
             if isinstance(loaded, dict) and isinstance(loaded.get("templates"), dict) and loaded["templates"]:
                 data = loaded
+            else:
+                corrupt = True
         except Exception:
-            data = None
+            corrupt = True
+
+    # ملف تالف: نحتفظ بنسخة منه بدل الكتابة فوقه بصمت، ثم نبدأ بالقوالب الافتراضية
+    if corrupt:
+        try:
+            backup = f"{CONFIG_FILE}.corrupt-{datetime.now():%Y%m%d-%H%M%S}.json"
+            os.replace(CONFIG_FILE, backup)
+        except Exception:
+            pass
 
     if data is None:
         data = json.loads(json.dumps(DEFAULT_CONFIG))
@@ -391,38 +386,13 @@ def load_saved_config() -> dict:
 
 
 def save_config_to_disk(config_data: dict):
-    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+    """كتابة ذرّية: تُكتب نسخة مؤقتة أولًا ثم تُستبدل الأصل، فلا يبقى ملف تالف إذا انقطع الحفظ."""
+    tmp_path = CONFIG_FILE + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(config_data, f, ensure_ascii=False, indent=2)
-
-
-# ============================================================
-# OCR والاستخراج
-# ============================================================
-NUM_RE = re.compile(r"^[<>]?\d+(?:[.,]\d+)?$")
-
-# رموز "لا توجد قيمة": نجوم (***) أو ما يشبهها في قراءة OCR (xxx / ×××)، أو NA / --
-STAR_TOKEN_RE = re.compile(r"^(?:[*×✱∗]+|[xX#]{2,})$")
-NA_TOKEN_RE = re.compile(r"^(?:N/?A|-{2,})$", re.I)
-# نجوم ملتصقة بنهاية صندوق الاسم نفسه (مثل: "HGB ***")
-STAR_TAIL_RE = re.compile(r"(?:\s+[*×✱∗]+|[*×✱∗]{2,}|\s+[xX#]{2,})\s*$")
-
-FLAG_MAX_LEN = 2      # نص قصير (H / L / HH) بين الاسم والقيمة يُعدّ عمود Flag ويُتخطى
-MAX_VALUE_GAP = 0.45  # أقصى بعد أفقي بين الاسم والقيمة كنسبة من عرض الصورة (يمنع أخذ رقم من جدول آخر)
-
-
-def get_reader():
-    global READER
-    if READER is None:
-        os.makedirs(MODEL_DIR, exist_ok=True)
-        READER = easyocr.Reader(["en"], gpu=False, model_storage_directory=MODEL_DIR)
-    return READER
-
-
-def canon(s: str) -> str:
-    """توحيد الاسم للمقارنة: حروف صغيرة، حذف الرموز، وتصحيح أخطاء OCR الشائعة (z->2 و ;->3)."""
-    s = (s or "").lower()
-    s = re.sub(r"[\s\[\]\(\)\-_+*.:|,]", "", s)
-    return s.replace("z", "2").replace(";", "3")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, CONFIG_FILE)
 
 
 def add_missing_tests(items: list, extras: list) -> bool:
@@ -458,415 +428,9 @@ def merge_male_refs(items: list, default_items: list) -> None:
 add_missing_tests(DEFAULT_CONFIG["templates"][CBC_TEMPLATE_NAME], CBC_EXTRAS)
 
 
-def format_value(raw_val: str, name: str = "", keep: bool = False) -> str:
-    """keep=True: القيمة المكتوبة بمنزلتين عشريتين أو أكثر (مثل 9.58 أو 1.05) تبقى كما هي."""
-    cleaned = (raw_val or "").strip().replace(",", ".")
-    if not cleaned:
-        return ""
-    try:
-        num = float(cleaned)
-    except ValueError:
-        return cleaned
-    if keep and "." in cleaned and len(cleaned.split(".", 1)[1]) >= 2:
-        return cleaned
-    key = canon(name)
-    if key in NO_DECIMALS:
-        return f"{num:.0f}"
-    if key in TWO_DECIMALS:
-        return f"{num:.2f}"
-    return f"{num:.1f}"
-
-
-# ---------- ضبط المدخلات الرقمية (النتيجة / السعر / المدى المرجعي) ----------
-_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
-
-_NUMERIC_ENTRY_RE = re.compile(r"[0-9]*(?:\.[0-9]{0,2})?")
-_DASH_CHARS = "‐‑‒–—―−ـ"
-
-
-def normalize_digits(text: str) -> str:
-    """تحويل الأرقام العربية/الفارسية إلى أرقام إنجليزية وتوحيد الفاصلة العشرية."""
-    return (str(text or "").translate(_ARABIC_DIGITS)
-            .replace("٫", ".").replace("،", "."))
-
-
-def is_numeric_entry(proposed: str, allow_range: bool = False) -> bool:
-    """التحقق أثناء الكتابة: النتيجة/السعر أرقام فقط. المدى المرجعي يقبل أي شيء."""
-    if allow_range:
-        return True
-    return _NUMERIC_ENTRY_RE.fullmatch(normalize_digits(proposed)) is not None
-
-
-def normalize_ref(text: str) -> str:
-    """يقبل المدى المرجعي أي قيمة؛ ويضبط تلقائيًا الصيغ الرقمية فقط (a - b)."""
-    original = str(text or "").strip()
-    if not original:
-        return ""
-    txt = normalize_digits(original)
-    txt = txt.replace("،", ".").replace("٫", ".").replace(",", ".")
-    for dash in _DASH_CHARS:
-        txt = txt.replace(dash, "-")
-    txt = re.sub(r"\s+", " ", txt).strip()
-    range_match = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*-\s*([0-9]*\.?[0-9]+)", txt)
-    if range_match:
-        lo = limit_decimals(range_match.group(1))
-        hi = limit_decimals(range_match.group(2))
-        return f"{lo} - {hi}"
-    if re.fullmatch(r"[0-9]*\.?[0-9]*", txt) and re.search(r"[0-9]", txt):
-        return limit_decimals(txt)
-    # أي نص آخر (مثل Up to 50 أو >= 95 أو Therapeutic Range) يبقى كما هو
-    return original
-
-
-def to_number(text: str):
-    """يرجع القيمة الرقمية أو None إذا كان النص غير رقمي."""
-    try:
-        return float(normalize_digits(text).replace(",", ".").strip())
-    except (TypeError, ValueError):
-        return None
-
-
-def is_zero_value(text: str) -> bool:
-    """هل القيمة صفر؟ (0 / 0.0 / 0.00) تُتجاهل في العرض والحفظ والطباعة."""
-    number = to_number(text)
-    return number is not None and number == 0.0
-
-
-def limit_decimals(text: str, places: int = 2) -> str:
-    """تقييد الرقم بمنزلتين عشريتين كحد أقصى مع إزالة الأصفار الزائدة."""
-    clean = normalize_digits(text).replace(",", ".").strip()
-    if not clean:
-        return ""
-    number = to_number(clean)
-    if number is None:
-        return clean
-    out = f"{number:.{places}f}"
-    if "." in out:
-        out = out.rstrip("0").rstrip(".")
-    return out or "0"
-
-
-def limit_ref_decimals(ref: str, places: int = 2) -> str:
-    """ضبط المدى المرجعي إلى صيغة موحّدة a - b بمنزلتين عشريتين كحد أقصى."""
-    normalized = normalize_ref(ref)
-    if not normalized:
-        return ""
-    parts = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*-\s*([0-9]*\.?[0-9]+)", normalized)
-    if parts:
-        return f"{limit_decimals(parts.group(1), places)} - {limit_decimals(parts.group(2), places)}"
-    return normalized
-
-
-def preprocess_image(image_path: str, rotate_code=None, upscale: bool = False):
-    img = cv2.imread(image_path)
-    if img is None:
-        raise ValueError(f"تعذر قراءة الصورة من المسار: {image_path}")
-    if rotate_code is not None:
-        img = cv2.rotate(img, rotate_code)
-
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-
-    # تكبير الصور الصغيرة لتحسين قراءة الأرقام (بحد أقصى 3000 بكسل للضلع الأطول)
-    h, w = gray.shape[:2]
-    scale = min(2.0, 3000.0 / max(h, w)) if upscale else 1.0
-    if scale > 1.05:
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-
-    denoised = cv2.bilateralFilter(gray, 7, 50, 50)
-    clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
-    return clahe.apply(denoised)
-
-
-_SKIP_GROUPS = {"edta", "serum", "plasma", "heparin", "total", "abg", "ecf", "ionized"}
-
-
-def build_candidate_names(test_name: str) -> list[str]:
-    """أسماء البحث عن التحليل في الصورة: الاسم الكامل، ما قبل القوس، ومحتوى الأقواس (Hb)، ثم مرادفاتها."""
-    clean = test_name.strip()
-    if not clean:
-        return []
-    bases = [clean]
-    pre = re.sub(r"\s*\(.*$", "", clean).strip()
-    if len(pre) >= 3 and pre != clean:
-        bases.append(pre)
-    for grp in re.findall(r"\(([^()]+)\)", clean):
-        g = grp.strip()
-        if g and canon(g) not in _SKIP_GROUPS:
-            bases.append(g)
-
-    syn = {canon(k): v for k, v in SYNONYMS.items()}
-    cands, seen = [], set()
-    for base in bases:
-        for x in [base] + syn.get(canon(base), []):
-            k = canon(x)
-            if k and k not in seen:
-                seen.add(k)
-                cands.append(x)
-    return cands
-
-
-def ocr_boxes(processed) -> list[dict]:
-    """قراءة النص مع إحداثيات كل صندوق، وفصل الصندوق الذي يضم اسمًا ورقمًا معًا."""
-    items = []
-    for bbox, text, _conf in get_reader().readtext(processed, detail=1):
-        xs = [p[0] for p in bbox]
-        ys = [p[1] for p in bbox]
-        text = text.strip()
-        if not text:
-            continue
-        x0, x1 = min(xs), max(xs)
-        yc = (min(ys) + max(ys)) / 2
-        hh = max(ys) - min(ys)
-
-        m = re.fullmatch(r"(.+?)\s+([<>]?\d+[.,]\d+)", text)
-        if m:
-            mid = (x0 + x1) / 2
-            items.append({"text": m.group(1), "x0": x0, "x1": mid, "yc": yc, "h": hh})
-            items.append({"text": m.group(2), "x0": mid, "x1": x1, "yc": yc, "h": hh})
-        else:
-            items.append({"text": text, "x0": x0, "x1": x1, "yc": yc, "h": hh})
-    return items
-
-
-UNIT_RE = re.compile(r"/|%|^(fl|pg|sd)$", re.I)
-
-
-def clean_num(tok: str):
-    """تحويل نص OCR إلى رقم مع تصحيح الأخطاء الشائعة (2| -> 2 ، I49 -> 149). يرجع None إن لم يكن رقمًا."""
-    t = tok.strip().replace(",", ".")
-    t = t.lstrip("|¦!│")  # خط الجدول الملتصق ببداية الرقم (|97.2) ليس رقمًا
-    if not re.search(r"\d", t):
-        return None
-    t = re.sub(r"(?<=\d)[|Il]+$", "", t)
-    t = t.translate(str.maketrans({"I": "1", "l": "1", "|": "1", "O": "0"}))
-    return t.lstrip("<>") if NUM_RE.match(t) else None
-
-
-def _is_name_continuation(t: str) -> bool:
-    """تكملة الاسم في صندوق منفصل مثل (EDTA) أو (Hb) أو Serum: تُتخطى ولا تُعدّ نصًا غريبًا."""
-    s = t.strip()
-    return s.startswith("(") or s.endswith(")") or canon(s) in _SKIP_GROUPS
-
-
-def _scan_boxes(test_name: str, boxes: list[dict]) -> tuple[str, bool, str]:
-    """مطابقة كاملة للاسم، ثم قراءة الصف إلى اليمين بشرط أن تكون القيمة في الخانة المجاورة مباشرة:
-    - تُتخطى فقط خانة Flag القصيرة (H وL) وتكملة الاسم مثل (EDTA).
-    - نجوم أو NA أو وحدة قبل أي رقم، أو نص غريب، أو رقم بعيد جدًا (من جدول آخر) = لا توجد قيمة.
-    - دمج رقمين متجاورين فقدت بينهما النقطة (14 + 601 -> 14.601) بشرط ألا يكون الثاني بداية وحدة (10^3/uL).
-    يرجع (القيمة، blocked، النص الخام المأخوذ): blocked=True إذا كان التحليل موجودًا لكن بلا قيمة."""
-    page_w = max((o["x1"] for o in boxes), default=0)
-    max_gap = MAX_VALUE_GAP * page_w if page_w else float("inf")
-    blocked = False
-
-    for cand in build_candidate_names(test_name):
-        target = canon(cand)
-        for b in boxes:
-            raw_text = b["text"]
-            name_part = STAR_TAIL_RE.sub("", raw_text)
-            if canon(name_part) != target:
-                continue
-
-            # النجوم ملتصقة بصندوق الاسم نفسه: "HGB ***"
-            if name_part != raw_text:
-                blocked = True
-                continue
-
-            row = sorted(
-                (o for o in boxes
-                 if o is not b
-                 and o["x0"] >= b["x1"] - 5
-                 and abs(o["yc"] - b["yc"]) <= max(b["h"], 10) * 0.9),
-                key=lambda o: o["x0"],
-            )
-            for i, o in enumerate(row):
-                t = o["text"].strip()
-                if STAR_TOKEN_RE.fullmatch(t) or NA_TOKEN_RE.fullmatch(t) or UNIT_RE.search(t):
-                    blocked = True  # نجوم / NA / وحدة قبل أي رقم = لا توجد قيمة
-                    break
-                num = clean_num(t)
-                if num is None:
-                    if len(t) <= FLAG_MAX_LEN or _is_name_continuation(t):
-                        continue  # عمود Flag أو تكملة اسم
-                    blocked = True  # نص غريب (نجوم مقروءة خطأ أو اسم تحليل آخر) = الخانة فارغة
-                    break
-                if o["x0"] - b["x1"] > max_gap:
-                    blocked = True  # الرقم بعيد جدًا عن الاسم: غالبًا من جدول آخر في الشاشة
-                    break
-
-                raw_used = t
-                if "." not in num and i + 1 < len(row):
-                    nxt = row[i + 1]
-                    n2 = nxt["text"].strip()
-                    after = row[i + 2]["text"].strip() if i + 2 < len(row) else ""
-                    unit_follows = bool(UNIT_RE.search(after)) or after.startswith("^")
-                    if (re.fullmatch(r"\d{1,3}", n2) and not unit_follows
-                            and nxt["x0"] - o["x1"] <= max(o["h"], 10) * 1.0):
-                        num = f"{num}.{n2}"
-                        raw_used = f"{t} + {n2}"
-                return num, False, raw_used
-    return "", blocked, ""
-
-
-def extract_by_boxes(test_name: str, boxes: list[dict]) -> str:
-    return _scan_boxes(test_name, boxes)[0]
-
-
-def extract_legacy(test_name: str, text: str) -> str:
-    """الطريقة القديمة كاحتياط: رقم يلي الاسم مباشرة في النص المدمج.
-    لا تعبر أي كلمة أو رمز آخر (نجوم، NA، اسم تحليل آخر)، وتسمح فقط بمسافة أو علامة H/L.
-    ويقبل z بدل 2 في الاسم (pCOz)."""
-    gap = r"(?:[\s:=|<>]|\b[HLhl]{1,2}\b)*"
-    for label in build_candidate_names(test_name):
-        lab = re.escape(label).replace("2", "[2zZ]")
-        pat = rf"(?<![A-Za-z0-9]){lab}(?![A-Za-z0-9]){gap}(\d+(?:[.,]\d+)?)"
-        m = re.search(pat, text, flags=re.IGNORECASE)
-        if m:
-            return m.group(1).replace(",", ".")
-    return ""
-
-
-def extract_value(test_name: str, boxes: list[dict], text: str) -> tuple[str, bool, str]:
-    """(القيمة، starred، النص الخام). إذا وُجد التحليل بلا قيمة (نجوم/NA/خانة فارغة) تكون القيمة فارغة."""
-    val, blocked, raw = _scan_boxes(test_name, boxes)
-    if val or blocked:
-        return val, blocked, raw
-    legacy = extract_legacy(test_name, text)
-    return legacy, False, ("نص مدمج: " + legacy) if legacy else ""
-
-
-def fix_decimal(val: str, ref: str, name: str = "") -> str:
-    """إذا ضاعت النقطة من الرقم (601 بدل 6.01) نختار موضعها الأقرب لمنتصف المدى المرجعي."""
-    if not val or "." in val or not ref or canon(name) in NO_DECIMALS:
-        return val
-    # الصفائح تُعرض عند الأجهزة كعدد صحيح (مثل 1262 في ارتفاع الصفائح) فلا يُفترض أن نقطتها ضاعت
-    if any(canon(c) in INTEGER_TESTS for c in build_candidate_names(name)):
-        return val
-    nums = re.findall(r"\d+(?:\.\d+)?", ref)
-    if len(nums) < 2 or not val.isdigit():
-        return val
-    lo, hi = float(nums[0]), float(nums[1])
-    if lo <= 0 or hi <= 0:
-        return val
-    mid = (lo + hi) / 2
-    digits = val.lstrip("0") or "0"
-    cands = []
-    for i in range(1, len(digits) + 1):
-        txt = digits if i == len(digits) else f"{digits[:i]}.{digits[i:]}"
-        if float(txt) > 0:
-            cands.append(txt)
-    if not cands:
-        return val
-    return min(cands, key=lambda t: abs(math.log(float(t) / mid)))
-
-
-def boxes_to_text(boxes: list[dict]) -> str:
-    """نص OCR مرتب في أسطر حسب الارتفاع الفعلي للصناديق (يتحمل ميل الصورة)، وبين كل خانتين مسافات."""
-    if not boxes:
-        return ""
-    heights = sorted(b["h"] for b in boxes)
-    med = heights[len(heights) // 2] or 10
-    lines = []
-    for b in sorted(boxes, key=lambda b: b["yc"]):
-        if lines and abs(b["yc"] - lines[-1]["y"]) <= med * 0.6:
-            lines[-1]["items"].append(b)
-            lines[-1]["y"] = sum(i["yc"] for i in lines[-1]["items"]) / len(lines[-1]["items"])
-        else:
-            lines.append({"y": b["yc"], "items": [b]})
-    out = []
-    for ln in lines:
-        items = sorted(ln["items"], key=lambda b: b["x0"])
-        out.append("   ".join(i["text"] for i in items))
-    return "\n".join(out)
-
-
-def suspicious_note(name: str, val: str, ref: str) -> str:
-    """تنبيه (دون تعديل القيمة) إذا كانت بعيدة جدًا عن المدى المرجعي، مع اقتراح حذف رقم 1 الزائد من خط الجدول."""
-    parts = split_ref(ref)
-    if not parts or not val:
-        return ""
-    try:
-        v, lo, hi = float(val), float(parts[0]), float(parts[1])
-    except ValueError:
-        return ""
-    if hi <= 0 or not (v > hi * 1.8 or (lo > 0 and v < lo * 0.4)):
-        return ""
-    note = f"⚠ {name} = {val} بعيدة جدًا عن المدى ({parts[0]} - {parts[1]}) - راجع الصورة."
-    if v > hi * 1.8 and val.startswith("1") and len(val) > 2:
-        alt = val[1:]
-        try:
-            if lo * 0.6 <= float(alt) <= hi * 1.5:
-                note += f" ربما القيمة الصحيحة {alt} (رقم 1 زائد من خط الجدول)."
-        except ValueError:
-            pass
-    return note
-
-
-def run_ocr_for_tests(image_path: str, test_names: list[str], auto_rotate: bool = True, on_progress=None):
-    """محاولات متدرجة مع إبلاغ عن التقدم: on_progress(بداية، نهاية، نص المرحلة) بنسب من 0 إلى 1.
-    يرجع (النتائج، النص الخام، الصناديق، التحاليل بلا قيمة، النص الخام المأخوذ لكل تحليل)."""
-    def progress(a, b, text):
-        if on_progress:
-            on_progress(a, b, text)
-
-    progress(0.0, 0.10, "تحميل محرك القراءة...")
-    get_reader()
-
-    attempts = [(None, False), (None, True)]
-    if auto_rotate:
-        attempts += [(cv2.ROTATE_90_CLOCKWISE, False), (cv2.ROTATE_90_CLOCKWISE, True)]
-
-    total_attempts = len(attempts)
-    span = 0.90 / total_attempts
-    best = None
-    for idx, (rot, up) in enumerate(attempts):
-        base = 0.10 + idx * span
-        tag = f"المحاولة {idx + 1}"
-
-        progress(base, base + span * 0.10, f"{tag}: تجهيز الصورة...")
-        processed = preprocess_image(image_path, rotate_code=rot, upscale=up)
-
-        progress(base + span * 0.10, base + span * 0.85, f"{tag}: قراءة النص (OCR)...")
-        boxes = ocr_boxes(processed)
-
-        progress(base + span * 0.85, base + span, f"{tag}: تحليل النتائج...")
-        legacy_text = " ".join(b["text"] for b in boxes)
-        results, starred, sources = {}, [], {}
-        for name in test_names:
-            val, st, raw_tok = extract_value(name, boxes, legacy_text)
-            results[name] = val
-            sources[name] = raw_tok
-            if st:
-                starred.append(name)
-
-        # التحليل الذي وُجد بلا قيمة يُعدّ محسومًا فلا داعي لمحاولات إضافية من أجله
-        resolved = sum(1 for n in test_names if results[n] or n in starred)
-        if best is None or resolved > best[2]:
-            best = (results, boxes_to_text(boxes), resolved, boxes, starred, sources)
-
-        # توقف مبكر: حُسمت كل التحاليل، أو حُسم 60% منها أو أكثر في محاولة غير مدوَّرة
-        if resolved == len(test_names):
-            break
-        if rot is None and resolved >= max(1, int(len(test_names) * 0.6)):
-            break
-        # لا فائدة من تجربة التدوير إذا كانت المحاولة الأصلية قرأت نصًا كثيرًا
-        if rot is None and idx == 1 and len(boxes) > 40:
-            break
-
-    progress(1.0, 1.0, "اكتمل الاستخراج")
-    return best[0], best[1], best[3], best[4], best[5]
-
-
 # ============================================================
 # توليد ملف PDF
 # ============================================================
-REF_RE = re.compile(r"^\(?\s*([\d.]+)\s*[-–]\s*([\d.]+)\s*\)?\.?$")
-
-
-def split_ref(ref: str):
-    m = REF_RE.match((ref or "").strip())
-    return (m.group(1), m.group(2)) if m else None
-
-
 def flag_for(value: str, ref: str) -> str:
     """L إذا كانت النتيجة أقل من المدى المرجعي و H إذا كانت أعلى، وإلا فارغ.
     يدعم: 3.5 - 5.0 ، Up to 50 ، Equal or more than 95 ، >= 95"""
@@ -990,7 +554,7 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
         "lab_manager": (data.get("lab_manager") or "").strip(),
     })
     title = report_title(template_title)
-    # تجاهل أي نتيجة صفرية (حتى في السجلات القديمة) فلا تُعرض ولا تُطبع
+    # القيم الصفرية تُتجاهل في العرض والطباعة (حتى في السجلات القديمة)
     test_rows = [r for r in test_rows if not is_zero_value(r[1])]
     main_rows, diff_pairs = split_report_rows(test_rows)
     has_abs = any(r is not None for _l, r in diff_pairs)
@@ -1270,25 +834,15 @@ def print_pdf_to_printer(pdf_path: str, printer_name: str):
     if not printer_name:
         raise ValueError("يرجى اختيار طابعة من القائمة.")
 
-    old_default = None
-    try:
-        old_default = win32print.GetDefaultPrinter()
-    except Exception:
-        pass
-
-    try:
-        win32print.SetDefaultPrinter(printer_name)
-        win32api.ShellExecute(0, "printto", pdf_path, f'"{printer_name}"', ".", 0)
-    finally:
-        if old_default and old_default != printer_name:
-            try:
-                win32print.SetDefaultPrinter(old_default)
-            except Exception:
-                pass
+    # نمرّر الطابعة صراحةً إلى printto ولا نغيّر الطابعة الافتراضية للنظام:
+    # تغييرها ثم استعادتها فورًا كان يسبّب إرسال الطباعة للطابعة الخطأ.
+    result = win32api.ShellExecute(0, "printto", pdf_path, f'"{printer_name}"', ".", 0)
+    if isinstance(result, int) and result <= 32:
+        raise RuntimeError(f"تعذر إرسال الملف إلى الطابعة (رمز الخطأ {result}).")
 
 
 class PrintDialog(ctk.CTkToplevel):
-    def __init__(self, parent, pdf_path: str, on_status):
+    def __init__(self, parent, pdf_path: str, on_status, on_print_success=None):
         super().__init__(parent)
         self.title(T("طباعة التقرير - اختيار الطابعة"))
         self.geometry("460x220")
@@ -1297,6 +851,7 @@ class PrintDialog(ctk.CTkToplevel):
         self.after(100, self.lift)
         self.pdf_path = pdf_path
         self.on_status = on_status
+        self.on_print_success = on_print_success
 
         printers, default_printer = get_installed_printers()
 
@@ -1332,6 +887,12 @@ class PrintDialog(ctk.CTkToplevel):
         printer_name = self.selected_printer.get().strip()
         try:
             print_pdf_to_printer(self.pdf_path, printer_name)
+            # لا نسجّل الطباعة إلا بعد نجاح الإرسال فعليًا
+            if callable(self.on_print_success):
+                try:
+                    self.on_print_success()
+                except Exception as exc:
+                    self.on_status(f"تعذر تسجيل عملية الطباعة: {exc}")
             self.on_status(f"تم إرسال التقرير إلى الطابعة: {printer_name}")
             messagebox.showinfo(T("تم الإرسال"), T(f"تم إرسال ملف التقرير للطباعة على:\n{printer_name}"), parent=self)
             self.destroy()
@@ -1344,7 +905,7 @@ class PrintDialog(ctk.CTkToplevel):
 # نافذة معاينة PDF
 # ============================================================
 class PDFPreviewWindow(ctk.CTkToplevel):
-    def __init__(self, parent, pdf_path: str, on_status):
+    def __init__(self, parent, pdf_path: str, on_status, on_print_success=None):
         super().__init__(parent)
         self.title(T("استعراض ملف تقرير PDF"))
         self.geometry("740x820")
@@ -1354,6 +915,7 @@ class PDFPreviewWindow(ctk.CTkToplevel):
         self._print_dlg = None
         self.pdf_path = pdf_path
         self.on_status = on_status
+        self.on_print_success = on_print_success
         self.current_page = 0
         self._ctk_img = None
 
@@ -1440,7 +1002,7 @@ class PDFPreviewWindow(ctk.CTkToplevel):
                 return
         except Exception:
             pass
-        self._print_dlg = PrintDialog(self, self.pdf_path, self.on_status)
+        self._print_dlg = PrintDialog(self, self.pdf_path, self.on_status, self.on_print_success)
 
     def on_close(self):
         try:
@@ -1462,9 +1024,9 @@ class ImagePreviewWindow(ctk.CTkToplevel):
         super().__init__(parent)
         self.title(T("استعراض الصورة"))
         register_child_window(self)  # بدون transient حتى يعمل زر التصغير، وتُصغَّر مع البرنامج
-        self.minsize(420, 320)
+        self.minsize(300, 260)
 
-        w, h = 820, 780
+        w, h = 410, 390  # نصف حجم نافذة المعاينة السابق (820×780)
         try:
             parent.update_idletasks()
             x = parent.winfo_x() + parent.winfo_width() + 6
@@ -1489,31 +1051,37 @@ class ImagePreviewWindow(ctk.CTkToplevel):
         self._resize_job = None
 
         toolbar = ctk.CTkFrame(self)
-        toolbar.pack(fill="x", padx=8, pady=(8, 4))
+        toolbar.pack(fill="x", padx=6, pady=(6, 3))
+
+        # صفّان للأدوات حتى تبقى كلها ظاهرة داخل النافذة المصغّرة (نصف الحجم)
+        tools_row = ctk.CTkFrame(toolbar, fg_color="transparent")
+        tools_row.pack(fill="x")
+        pin_row = ctk.CTkFrame(toolbar, fg_color="transparent")
+        pin_row.pack(fill="x", pady=(2, 0))
 
         def add_btn(text, cmd, width):
-            ctk.CTkButton(toolbar, text=text, width=width, height=28, font=F(12), command=cmd).pack(
-                side="left", padx=3, pady=4
+            ctk.CTkButton(tools_row, text=text, width=width, height=26, font=F(12), command=cmd).pack(
+                side="left", padx=2, pady=2
             )
 
-        add_btn("＋", lambda: self._zoom_at(1.25), 44)
-        add_btn("－", lambda: self._zoom_at(0.8), 44)
-        add_btn(T("ملاءمة"), self.fit, 70)
-        add_btn("100%", lambda: self._zoom_to(1.0), 60)
-        add_btn(T("تدوير ⟳"), self.rotate, 80)
+        add_btn("＋", lambda: self._zoom_at(1.25), 38)
+        add_btn("－", lambda: self._zoom_at(0.8), 38)
+        add_btn(T("ملاءمة"), self.fit, 60)
+        add_btn("100%", lambda: self._zoom_to(1.0), 54)
+        add_btn(T("تدوير ⟳"), self.rotate, 72)
 
         self._pinned = False
         self.pin_btn = ctk.CTkButton(
-            toolbar, text=T("📌 تثبيت فوق الكل"), width=140, height=28, font=F(12, True),
+            pin_row, text=T("📌 تثبيت فوق الكل"), width=130, height=26, font=F(11, True),
             fg_color="#3B4252", hover_color="#2E3440", command=lambda: self.set_pinned(not self._pinned),
         )
-        self.pin_btn.pack(side="left", padx=12, pady=4)
+        self.pin_btn.pack(side="left", padx=2, pady=2)
 
-        self.zoom_lbl = ctk.CTkLabel(toolbar, text="", font=F(12, True))
-        self.zoom_lbl.pack(side="right", padx=10)
+        self.zoom_lbl = ctk.CTkLabel(pin_row, text="", font=F(12, True))
+        self.zoom_lbl.pack(side="right", padx=6)
 
         body = ctk.CTkFrame(self, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        body.pack(fill="both", expand=True, padx=6, pady=(0, 6))
         body.grid_rowconfigure(0, weight=1)
         body.grid_columnconfigure(0, weight=1)
 
@@ -1818,6 +1386,119 @@ class PrintLogWindow(ctk.CTkToplevel):
 
 
 # ============================================================
+# نافذة سجل التدقيق
+# ============================================================
+class AuditLogWindow(ctk.CTkToplevel):
+    """يعرض العمليات الحساسة (مثل حذف السجلات) مع الحساب والتاريخ."""
+
+    ACTION_NAMES = {
+        "delete": "حذف سجل",
+        "login": "دخول ناجح",
+        "login_failed": "دخول خاطئ",
+        "lockout": "قفل حساب",
+        "password_change": "تغيير كلمة مرور",
+        "user_create": "إنشاء حساب",
+        "user_update": "تعديل حساب",
+    }
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.parent = parent
+        self.db = db
+        self.title(T("سجل التدقيق"))
+        self.geometry("900x480")
+        self.minsize(680, 360)
+        register_child_window(self)
+        set_window_icon(self)
+        self.after(100, self.lift)
+        self._build_ui()
+        self.refresh()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _build_ui(self):
+        table_frame = ctk.CTkFrame(self, fg_color="transparent")
+        table_frame.pack(fill="both", expand=True, padx=14, pady=14)
+
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Audit.Treeview",
+            background="#2B2B2B", fieldbackground="#2B2B2B", foreground="#E6E6E6",
+            rowheight=27, borderwidth=0,
+        )
+        style.configure(
+            "Audit.Treeview.Heading",
+            background="#1F4E78", foreground="#FFFFFF", relief="flat",
+            font=("Tahoma", 10, "bold"),
+        )
+        style.map("Audit.Treeview", background=[("selected", "#1E6F50")])
+
+        columns = ("id", "action", "report_id", "username", "details", "created")
+        headers = {
+            "id": "#",
+            "action": T("العملية"),
+            "report_id": T("رقم السجل"),
+            "username": T("الحساب"),
+            "details": T("التفاصيل"),
+            "created": T("التاريخ والوقت"),
+        }
+        widths = {"id": 50, "action": 110, "report_id": 90, "username": 140,
+                  "details": 300, "created": 160}
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings",
+                                 style="Audit.Treeview", selectmode="browse")
+        for col in columns:
+            self.tree.heading(col, text=headers[col], anchor="center")
+            self.tree.column(col, width=widths[col],
+                             anchor="w" if col in ("username", "details") else "center")
+        self.tree.pack(side="left", fill="both", expand=True)
+
+        vsb = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        vsb.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=vsb.set)
+
+        bottom = ctk.CTkFrame(self, fg_color="transparent")
+        bottom.pack(fill="x", padx=14, pady=(4, 12))
+        self.count_lbl = ctk.CTkLabel(bottom, text="", font=F(12, True), anchor="w")
+        self.count_lbl.pack(side="left", padx=6)
+        ctk.CTkButton(bottom, text=T("تحديث"), width=90, font=F(12), command=self.refresh).pack(
+            side="right", padx=5
+        )
+        ctk.CTkButton(bottom, text=T("إغلاق"), width=90, fg_color="#5A6268", hover_color="#43494F",
+                      font=F(12), command=self.on_close).pack(side="right", padx=5)
+
+    def refresh(self):
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        try:
+            rows = self.db.get_audit_log()
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل التدقيق:\n{exc}"), parent=self)
+            return
+        for row in rows:
+            action = row.get("action", "")
+            self.tree.insert("", "end", values=(
+                row.get("id", ""),
+                T(self.ACTION_NAMES.get(action, action or "-")),
+                row.get("report_id", ""),
+                row.get("username") or "-",
+                row.get("details") or "-",
+                display_datetime(row.get("created_at", "")),
+            ))
+        self.count_lbl.configure(text=T(f"عدد العمليات: {len(rows)}"))
+
+    def on_close(self):
+        try:
+            if getattr(self.parent, "_audit_log_win", None) is self:
+                self.parent._audit_log_win = None
+        except Exception:
+            pass
+        self.destroy()
+
+
+# ============================================================
 # نافذة تسجيل الدخول وإدارة الحسابات
 # ============================================================
 class LoginWindow(ctk.CTkToplevel):
@@ -1828,8 +1509,8 @@ class LoginWindow(ctk.CTkToplevel):
         self.parent = parent
         self.db = db
         self.title(T("تسجيل الدخول / إدارة الحساب"))
-        self.geometry("470x600")
-        self.minsize(440, 560)
+        self.geometry("470x660")
+        self.minsize(440, 600)
         register_child_window(self)
         set_window_icon(self)
         self.after(100, self.lift)
@@ -1877,8 +1558,26 @@ class LoginWindow(ctk.CTkToplevel):
         self.create_display = self._entry(create_tab, T("الاسم الكامل (اختياري)"))
         self.create_pass = self._entry(create_tab, T("كلمة المرور"), show="*")
         self.create_pass2 = self._entry(create_tab, T("تأكيد كلمة المرور"), show="*")
+        ctk.CTkLabel(create_tab, text=T("نوع الحساب"), font=F(12, True),
+                     anchor="w").pack(fill="x", padx=16, pady=(10, 2))
+        default_role = T("مدير") if self.db.count_users() == 0 else T("مستخدم")
+        self.create_role = ctk.CTkOptionMenu(
+            create_tab, values=[T("مستخدم"), T("مدير")], font=F(12),
+            dropdown_font=F(12), dynamic_resizing=False,
+        )
+        self.create_role.set(default_role)
+        self.create_role.pack(fill="x", padx=16)
+        ctk.CTkLabel(create_tab, text=T("أول حساب في البرنامج يصبح مديرًا تلقائيًا."),
+                     font=F(11), justify="right", text_color="#A0A0A0",
+                     ).pack(fill="x", padx=16, pady=(4, 0))
+        ctk.CTkLabel(
+            create_tab,
+            text=T(f"سياسة كلمة المرور: {self.db.PASSWORD_MIN_LENGTH} أحرف على الأقل، "
+                   "ويُقبل الأرقام فقط (مثال: 1234)."),
+            font=F(11), wraplength=390, justify="right", text_color="#A0A0A0",
+        ).pack(fill="x", padx=16, pady=(6, 0))
         ctk.CTkButton(create_tab, text=T("إنشاء الحساب"), height=36, font=F(13, True),
-                      command=self.do_create).pack(fill="x", padx=16, pady=(18, 6))
+                      command=self.do_create).pack(fill="x", padx=16, pady=(12, 6))
 
         # ---------- تبويب تعديل الحساب ----------
         self.edit_user = self._entry(edit_tab, T("اسم المستخدم الحالي"), value=current.get("username", ""))
@@ -1893,8 +1592,14 @@ class LoginWindow(ctk.CTkToplevel):
         self.pwd_old = self._entry(password_tab, T("كلمة المرور الحالية"), show="*")
         self.pwd_new = self._entry(password_tab, T("كلمة المرور الجديدة"), show="*")
         self.pwd_new2 = self._entry(password_tab, T("تأكيد كلمة المرور الجديدة"), show="*")
+        ctk.CTkLabel(
+            password_tab,
+            text=T(f"سياسة كلمة المرور: {self.db.PASSWORD_MIN_LENGTH} أحرف على الأقل، "
+                   "ويُقبل الأرقام فقط (مثال: 1234)."),
+            font=F(11), wraplength=390, justify="right", text_color="#A0A0A0",
+        ).pack(fill="x", padx=16, pady=(6, 0))
         ctk.CTkButton(password_tab, text=T("تغيير كلمة المرور"), height=36, font=F(13, True),
-                      command=self.do_change_password).pack(fill="x", padx=16, pady=(18, 6))
+                      command=self.do_change_password).pack(fill="x", padx=16, pady=(12, 6))
 
         if self.db.count_users() == 0:
             tabs.set(T("إنشاء حساب"))
@@ -1904,9 +1609,11 @@ class LoginWindow(ctk.CTkToplevel):
 
     # ---------- الإجراءات ----------
     def do_login(self):
-        user = self.db.verify_user(self.login_user.get(), self.login_pass.get())
+        user, error = self.db.authenticate(self.login_user.get(), self.login_pass.get())
         if user is None:
-            messagebox.showerror(T("خطأ"), T("اسم المستخدم أو كلمة المرور غير صحيحة."), parent=self)
+            msg = error or "اسم المستخدم أو كلمة المرور غير صحيحة."
+            self.login_status.configure(text=T(msg))
+            messagebox.showerror(T("تعذر الدخول"), T(msg), parent=self)
             return
         self.parent.apply_login(user)
         messagebox.showinfo(T("تم الدخول"), T(f"مرحبًا {user['username']}"), parent=self)
@@ -1925,15 +1632,29 @@ class LoginWindow(ctk.CTkToplevel):
         if self.create_pass.get() != self.create_pass2.get():
             messagebox.showerror(T("خطأ"), T("كلمتا المرور غير متطابقتين."), parent=self)
             return
+        role = "admin" if self.create_role.get() == T("مدير") else "user"
+        current = self.parent.current_user or {}
+        is_admin = (current.get("role") or "").lower() == "admin"
+        if self.db.count_users() == 0:
+            role = "admin"  # أول حساب مدير دائمًا
+        elif role == "admin" and not is_admin:
+            messagebox.showerror(
+                T("صلاحية إنشاء حساب"),
+                T("إنشاء حساب مدير متاح للمدير فقط. اختر «مستخدم» أو سجّل الدخول كمدير."),
+                parent=self,
+            )
+            return
         try:
             user = self.db.create_user(
-                self.create_user.get(), self.create_pass.get(), self.create_display.get()
+                self.create_user.get(), self.create_pass.get(), self.create_display.get(), role=role
             )
         except Exception as exc:
             messagebox.showerror(T("خطأ"), T(str(exc)), parent=self)
             return
         self.parent.apply_login(user)
-        messagebox.showinfo(T("تم إنشاء الحساب"), T(f"تم إنشاء الحساب وتسجيل الدخول باسم: {user['username']}"),
+        role_name = "مدير" if role == "admin" else "مستخدم"
+        messagebox.showinfo(T("تم إنشاء الحساب"),
+                            T(f"تم إنشاء الحساب ({role_name}) وتسجيل الدخول باسم: {user['username']}"),
                             parent=self)
         self.on_close()
 
@@ -1989,6 +1710,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self.after(100, self.lift)
         self._records: dict = {}
         self._print_log_win = None
+        self._audit_log_win = None
         self._build_ui()
         # العرض الافتراضي: نتائج اليوم فقط لتسريع الفتح عند وجود سجلات كثيرة
         today = datetime.now().strftime("%d/%m/%Y")
@@ -2001,6 +1723,23 @@ class ResultsLogWindow(ctk.CTkToplevel):
     def _build_ui(self):
         top = ctk.CTkFrame(self)
         top.pack(fill="x", padx=14, pady=(14, 6))
+
+        # مسار قاعدة البيانات (للمشاركة بين أجهزة)
+        db_row = ctk.CTkFrame(top, fg_color="transparent")
+        db_row.pack(fill="x", pady=(2, 6))
+        ctk.CTkLabel(db_row, text=T("قاعدة البيانات:"), font=F(12, True)).pack(side="left", padx=(10, 4))
+        self.db_path_var = tk.StringVar(value=getattr(self.parent, "get_db_path", lambda: "")())
+        db_entry = ctk.CTkEntry(db_row, textvariable=self.db_path_var, font=F(11))
+        db_entry.pack(side="left", padx=4, fill="x", expand=True)
+        db_entry.bind("<Return>", lambda _e: self.apply_db_path())
+        ctk.CTkButton(db_row, text=T("استعراض"), width=80, font=F(12), fg_color="#5A6268",
+                      hover_color="#43494F", command=self.browse_db_path).pack(side="left", padx=4)
+        ctk.CTkButton(db_row, text=T("ملف جديد/مكان"), width=110, font=F(12), fg_color="#1F4E78",
+                      hover_color="#153754", command=self.browse_new_db_path).pack(side="left", padx=4)
+        ctk.CTkButton(db_row, text=T("فتح/استخدام"), width=100, font=F(12, True), fg_color="#1E6F50",
+                      hover_color="#15523B", command=self.apply_db_path).pack(side="left", padx=4)
+        ctk.CTkButton(db_row, text=T("الافتراضي"), width=80, font=F(12), fg_color="#5A6268",
+                      hover_color="#43494F", command=self.use_default_db_path).pack(side="left", padx=(4, 10))
 
         # نطاق التاريخ + أزرار سريعة
         date_row = ctk.CTkFrame(top, fg_color="transparent")
@@ -2062,6 +1801,10 @@ class ResultsLogWindow(ctk.CTkToplevel):
                       hover_color="#153754", command=self.select_all).pack(side="left", padx=4)
         ctk.CTkButton(action_row, text=T("سجل الطباعة"), width=110, font=F(12), fg_color="#5A6268",
                       hover_color="#43494F", command=self.open_print_log).pack(side="left", padx=4)
+        ctk.CTkButton(action_row, text=T("سجل التدقيق"), width=110, font=F(12), fg_color="#5A6268",
+                      hover_color="#43494F", command=self.open_audit_log).pack(side="left", padx=4)
+        ctk.CTkButton(action_row, text=T("نسخة احتياطية"), width=120, font=F(12), fg_color="#1F4E78",
+                      hover_color="#153754", command=self.make_backup).pack(side="left", padx=4)
         self.count_lbl = ctk.CTkLabel(action_row, text="", font=F(12, True), anchor="e")
         self.count_lbl.pack(side="right", padx=10)
 
@@ -2194,10 +1937,46 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self.count_lbl.configure(text=T(f"عدد السجلات: {len(records)}"))
         self._update_selection_buttons()
 
+    # ---------- قاعدة البيانات ----------
+    def refresh_db_path(self):
+        try:
+            self.db_path_var.set(self.parent.get_db_path())
+        except Exception:
+            pass
+
+    def browse_db_path(self):
+        path = self.parent.browse_database_path()
+        if path:
+            self.db_path_var.set(path)
+
+    def browse_new_db_path(self):
+        path = self.parent.browse_new_database_path()
+        if path:
+            self.db_path_var.set(path)
+
+    def use_default_db_path(self):
+        self.db_path_var.set(DEFAULT_DB_FILE)
+        self.apply_db_path()
+
+    def apply_db_path(self):
+        if self.parent.set_database_path(self.db_path_var.get(), show_message=True):
+            self.refresh_db_path()
+            self.refresh()
+
     # ---------- الإجراءات ----------
+    def _current_user(self):
+        return getattr(self.parent, "current_user", None)
+
+    def _is_admin(self) -> bool:
+        user = self._current_user()
+        return bool(user and (user.get("role") or "").lower() == "admin")
+
     def _update_selection_buttons(self):
         count = len(self.tree.selection())
-        self.delete_btn.configure(text=T(f"حذف المحدد ({count})"))
+        self.delete_btn.configure(
+            text=T(f"حذف المحدد ({count})"),
+            state="normal" if self._current_user() else "disabled",
+        )
         self.print_btn.configure(text=T(f"طباعة المحدد ({count})"))
 
     def select_all(self):
@@ -2240,17 +2019,8 @@ class ResultsLogWindow(ctk.CTkToplevel):
             pass
         self.parent._preview_win = None
 
-        path = self.parent._ensure_db_preview_path()
-        try:
-            build_reports_pdf(path, records, print_type, self.parent.current_template_name)
-            win = PDFPreviewWindow(self.parent, path, self.parent.log)
-            self.parent._preview_win = win
-        except Exception as exc:
-            messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة السجلات:\n{exc}"), parent=self)
-            return
-
-        if print_now:
-            win.after(300, win.open_print_dialog)
+        def _log_after_print():
+            """يُستدعى فقط بعد نجاح إرسال الطباعة، فلا تُسجَّل عمليات أُلغيت أو فشلت."""
             operator = self.parent._collect_patient_data().get("operator_name", "")
             self.db.log_print(
                 [(rec["id"], rec["patient"].get("patient_name", "")) for rec in records],
@@ -2260,10 +2030,38 @@ class ResultsLogWindow(ctk.CTkToplevel):
             self.parent.log(
                 f"تمت طباعة {len(records)} سجل (نوع الطباعة: {self.print_type_var.get()})."
             )
+            try:
+                if self._print_log_win is not None and self._print_log_win.winfo_exists():
+                    self._print_log_win.refresh()
+            except Exception:
+                pass
+
+        path = self.parent._ensure_db_preview_path()
+        try:
+            build_reports_pdf(path, records, print_type, self.parent.current_template_name)
+            win = PDFPreviewWindow(
+                self.parent, path, self.parent.log,
+                on_print_success=_log_after_print if print_now else None,
+            )
+            self.parent._preview_win = win
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة السجلات:\n{exc}"), parent=self)
+            return
+
+        if print_now:
+            win.after(300, win.open_print_dialog)
         else:
             self.parent.log(f"تم فتح معاينة {len(records)} سجل (نوع الطباعة: {self.print_type_var.get()}).")
 
     def delete_selected(self):
+        user = self._current_user()
+        if not user:
+            messagebox.showerror(
+                T("صلاحية الحذف"),
+                T("سجّل الدخول أولًا لحذف السجلات."), parent=self,
+            )
+            return
+
         ids = self._selected_ids()
         if not ids:
             messagebox.showinfo(T("تنبيه"), T("اختر سجلًا واحدًا على الأقل من القائمة أولاً."), parent=self)
@@ -2274,20 +2072,45 @@ class ResultsLogWindow(ctk.CTkToplevel):
             names.append(rec.get("patient_name") or rec.get("patient_no") or f"#{report_id}")
         if not messagebox.askyesno(
             T("تأكيد الحذف"),
-            T(f"هل تريد حذف {len(ids)} سجل؟\n({', '.join(names)})\nلا يمكن التراجع عن هذه العملية."),
+            T(f"هل تريد حذف {len(ids)} سجل؟\n({', '.join(names)})\n"
+              "سيُخفى السجل من القائمة ويبقى في قاعدة البيانات، وتُسجَّل العملية باسمك في سجل التدقيق."),
             parent=self,
         ):
             return
         deleted = 0
         for report_id in ids:
             try:
-                self.db.delete_report(report_id)
-                deleted += 1
+                if self.db.delete_report(
+                    report_id, username=user.get("username", ""), role=user.get("role", "")
+                ):
+                    deleted += 1
+            except PermissionError as exc:
+                messagebox.showerror(T("صلاحية الحذف"), T(str(exc)), parent=self)
+                break
             except Exception as exc:
                 messagebox.showerror(T("خطأ"), T(f"تعذر حذف السجل رقم {report_id}:\n{exc}"), parent=self)
                 break
-        self.parent.log(f"تم حذف {deleted} سجل من سجل النتائج.")
+        self.parent.log(f"تم حذف {deleted} سجل من القائمة (حذف منطقي مع تسجيل في التدقيق).")
         self.refresh()
+
+    def make_backup(self):
+        try:
+            path = self.db.create_backup()
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء النسخة الاحتياطية:\n{exc}"), parent=self)
+            return
+        self.parent.log(f"نسخة احتياطية جديدة: {path}")
+        messagebox.showinfo(T("نسخة احتياطية"), T(f"تم إنشاء نسخة احتياطية بنجاح:\n{path}"), parent=self)
+
+    def open_audit_log(self):
+        try:
+            if self._audit_log_win is not None and self._audit_log_win.winfo_exists():
+                self._audit_log_win.refresh()
+                self._audit_log_win.lift()
+                return
+        except Exception:
+            pass
+        self._audit_log_win = AuditLogWindow(self, self.db)
 
     def open_print_log(self):
         try:
@@ -2300,11 +2123,12 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self._print_log_win = PrintLogWindow(self, self.db)
 
     def on_close(self):
-        try:
-            if self._print_log_win is not None and self._print_log_win.winfo_exists():
-                self._print_log_win.destroy()
-        except Exception:
-            pass
+        for win in (self._print_log_win, self._audit_log_win):
+            try:
+                if win is not None and win.winfo_exists():
+                    win.destroy()
+            except Exception:
+                pass
         try:
             if self.parent._log_win is self:
                 self.parent._log_win = None
@@ -2337,6 +2161,8 @@ class CBCApp(ctk.CTk):
 
         self.selected_image_path = tk.StringVar(value="")
         self.auto_rotate_var = tk.BooleanVar(value=True)
+        self.deskew_var = tk.BooleanVar(value=False)      # تصحيح الميل: معطّل افتراضيًا (أبطأ)
+        self.ocr_attempts_var = tk.StringVar(value="4")   # 4 = سلوك النسخة الأصلية، و1 = أسرع
         self.test_items: list[dict] = []
         self.result_cache: dict[str, str] = {}  # للاحتفاظ بالنتائج عند تبديل القالب
         self.current_sex = "F"  # F = أنثى (الرفرنس الأساسي) ، M = ذكر (ref_male إن وُجد)
@@ -2350,7 +2176,17 @@ class CBCApp(ctk.CTk):
         self._temp_pdf_path = None
 
         # قاعدة بيانات سجل النتائج (المكتبة في ملف مستقل: lab_database.py)
-        self.db = LabDatabase(os.path.join(BASE_DIR, "lab_results.db"))
+        # يمكن تغيير مسار القاعدة من نافذة "سجل النتائج" لمشاركة قاعدة واحدة بين أجهزة متعددة.
+        self.db_path = resolve_db_path(self.config_data)
+        try:
+            self.db = LabDatabase(self.db_path)
+        except Exception as exc:
+            messagebox.showerror(
+                T("تعذر فتح قاعدة البيانات"),
+                T(f"لم يتم فتح سجل النتائج:\n{exc}\n\nالمسار: {self.db_path}"),
+            )
+            self.destroy()
+            raise SystemExit(1) from exc
         self.current_user = None      # الحساب المسجل الدخول (اسم التوثيق)
         self._login_win = None        # نافذة تسجيل الدخول
         self._log_win = None          # نافذة سجل النتائج
@@ -2363,11 +2199,24 @@ class CBCApp(ctk.CTk):
         self._pb_stage = ""
 
         # مدخلات رقمية: النتيجة/السعر بحد منزلتين. المدى المرجعي يقبل أي نص بدون تحقق
-        self._num_entry_vcmd = (self.register(lambda p: is_numeric_entry(p, False)), "%P")
+        # يُسمح بنص «السعر» لأنه نص العنصر الباهت (placeholder) وإلا يمنعه التحقق الرقمي
+        self._price_placeholder = T("السعر")
+        self._num_entry_vcmd = (
+            self.register(lambda p: p == self._price_placeholder or is_numeric_entry(p, False)),
+            "%P",
+        )
 
         self._build_ui()
         self.load_template(self.current_template_name)
         self._refresh_user_indicator()
+
+        # نسخة احتياطية تلقائية مرة واحدة يوميًا قبل أي تعديل على السجلات
+        try:
+            backup_path = self.db.auto_backup()
+            if backup_path:
+                self.log(f"نسخة احتياطية تلقائية: {backup_path}")
+        except Exception as exc:
+            self.log(f"تعذر إنشاء النسخة الاحتياطية التلقائية: {exc}")
 
         if not register_pdf_fonts():
             self.log("تحذير: لم يتم العثور على خط عربي لملف PDF. ضع خطًا في مجلد fonts باسم Regular.ttf وBold.ttf.")
@@ -2447,8 +2296,19 @@ class CBCApp(ctk.CTk):
             hover_color="#15523B", command=self.open_image_preview,
         ).grid(row=0, column=3, padx=(4, 10), pady=8)
         ctk.CTkCheckBox(
-            img_frame, text=T("تجربة التدوير تلقائيًا إذا لم تظهر نتائج"), font=F(12), variable=self.auto_rotate_var
+            img_frame, text=T("تجربة التدوير تلقائيًا"), font=F(12), variable=self.auto_rotate_var
         ).grid(row=1, column=1, padx=6, pady=(0, 8), sticky="w")
+        ctk.CTkCheckBox(
+            img_frame, text=T("تصحيح الميل (أبطأ)"), font=F(12), variable=self.deskew_var
+        ).grid(row=1, column=2, padx=6, pady=(0, 8), sticky="w")
+        attempts_box = ctk.CTkFrame(img_frame, fg_color="transparent")
+        attempts_box.grid(row=1, column=3, padx=(4, 10), pady=(0, 8), sticky="e")
+        ctk.CTkLabel(attempts_box, text=T("عدد المحاولات:"), font=F(12)).pack(side="right", padx=(4, 2))
+        self.ocr_attempts_menu = ctk.CTkComboBox(
+            attempts_box, values=["1", "2", "3", "4"], variable=self.ocr_attempts_var,
+            width=64, font=F(12), dropdown_font=F(12), state="readonly",
+        )
+        self.ocr_attempts_menu.pack(side="right")
 
         # بيانات المريض
         patient_frame = ctk.CTkFrame(self)
@@ -2469,7 +2329,7 @@ class CBCApp(ctk.CTk):
         self.sex_entry = ctk.CTkEntry(patient_frame, placeholder_text=T("النوع"), width=100, font=F(12))
         self.sex_entry.grid(row=1, column=4, padx=8, pady=6)
 
-        self.location_entry = ctk.CTkEntry(patient_frame, placeholder_text="Location", width=250, font=F(12))
+        self.location_entry = ctk.CTkEntry(patient_frame, placeholder_text=T("الموقع"), width=250, font=F(12))
         self.location_entry.grid(row=2, column=0, padx=8, pady=6)
         self.doctor_entry = ctk.CTkEntry(patient_frame, placeholder_text=T("الطبيب المحوِّل"), width=150, font=F(12))
         self.doctor_entry.grid(row=2, column=1, padx=8, pady=6)
@@ -2543,7 +2403,7 @@ class CBCApp(ctk.CTk):
         self.new_unit_entry.grid(row=0, column=3, padx=4, pady=8)
 
         self.new_price_entry = ctk.CTkEntry(
-            add_test_frame, width=110, font=F(12), placeholder_text="0.00",
+            add_test_frame, width=110, font=F(12), placeholder_text=T("السعر"),
             validate="key", validatecommand=self._num_entry_vcmd,
         )
         self.new_price_entry.grid(row=0, column=4, padx=4, pady=8)
@@ -2607,20 +2467,29 @@ class CBCApp(ctk.CTk):
             fg_color="#1F4E78", hover_color="#153754", command=self.copy_ocr_text,
         ).pack(side="right")
 
-        self.progress_lbl = ctk.CTkLabel(bottom_bar, text="", font=F(11), width=230, anchor="w")
+        self.progress_lbl = ctk.CTkLabel(bottom_bar, text="", font=F(11), width=230,
+                                         anchor="e", justify="right")
         self.progress_lbl.pack(side="left")
 
         self.progress_bar = ctk.CTkProgressBar(bottom_bar, height=6)
         self.progress_bar.pack(side="left", fill="x", expand=True, padx=(4, 10))
         self.progress_bar.set(0)
 
-        self.log_box = ctk.CTkTextbox(self, height=260, font=F(12))
+        self.log_box = ctk.CTkTextbox(self, height=260, font=F(12), wrap="word")
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(4, 12))
+        # محاذاة سطور السجل من اليمين لتناسب النص العربي (tag على الـ Text الداخلي)
+        try:
+            self.log_box._textbox.tag_configure("rtl", justify="right")
+        except Exception:
+            pass
         self.log("جاهز.")
 
     # ---------- أدوات ----------
     def log(self, msg: str):
-        self.log_box.insert("end", msg + "\n")
+        try:
+            self.log_box.insert("end", msg + "\n", "rtl")
+        except Exception:
+            self.log_box.insert("end", msg + "\n")
         self.log_box.see("end")
 
     def _clear_test_rows(self):
@@ -2641,8 +2510,8 @@ class CBCApp(ctk.CTk):
             if not key:
                 continue
             val = limit_decimals(it["result_entry"].get().strip())
-            # القيم الصفرية أو غير الرقمية لا تُحفظ ولا تُعرض
-            if val and to_number(val) is not None and not is_zero_value(val):
+            # القيم الفارغة والصفرية لا تُحفظ؛ القيم الوصفية مثل Positive تبقى
+            if val and not is_zero_value(val):
                 self.result_cache[key] = val
             else:
                 self.result_cache.pop(key, None)
@@ -2659,9 +2528,9 @@ class CBCApp(ctk.CTk):
         main = canon(name)
         if main and self.last_boxes and main not in self.ocr_tried:
             self.ocr_tried.add(main)
-            val, _starred, _raw = extract_value(name, self.last_boxes, self.last_text)
+            val, _starred, _raw, _conf = extract_value(name, self.last_boxes, self.last_text)
             val = limit_decimals(format_value(fix_decimal(val, ref, name), name)) if val else ""
-            if val and to_number(val) is not None and not is_zero_value(val):
+            if val and not is_zero_value(val):
                 self.result_cache[main] = val
                 return val
         return ""
@@ -2879,10 +2748,17 @@ class CBCApp(ctk.CTk):
 
     # ---------- صفوف التحاليل ----------
     @staticmethod
-    def _clear_zero_result(entry):
-        """مسح النتيجة فورًا إذا كانت صفرًا (لا تُعرض ولا تُحفظ ولا تُطبع)."""
-        if is_zero_value(entry.get().strip()):
+    def _normalize_result_entry(entry):
+        """مسح القيمة الصفرية، وتنظيف شكل الرقم دون تقريب أو تغيير القيمة."""
+        current = entry.get().strip()
+        if is_zero_value(current):
             entry.delete(0, "end")
+            return
+        normalized = limit_decimals(current)
+        if normalized != current:
+            entry.delete(0, "end")
+            if normalized:
+                entry.insert(0, normalized)
 
     @staticmethod
     def _normalize_ref_entry(entry):
@@ -2923,14 +2799,14 @@ class CBCApp(ctk.CTk):
         name_entry.pack(side="left", padx=(8, 4))
 
         res_entry = ctk.CTkEntry(
-            row_frame, width=110, font=F(12), placeholder_text="0.00",
-            validate="key", validatecommand=self._num_entry_vcmd,
+            row_frame, width=120, font=F(12), placeholder_text=T("النتيجة")
         )
         result_text = limit_decimals(result_val)
-        if result_text and to_number(result_text) is not None:
+        if result_text and not is_zero_value(result_text):
             res_entry.insert(0, result_text)
         res_entry.pack(side="left", padx=4)
-        res_entry.bind("<FocusOut>", lambda _e, e=res_entry: self._clear_zero_result(e), add="+")
+        res_entry.bind("<FocusOut>", lambda _e, e=res_entry: self._normalize_result_entry(e), add="+")
+        res_entry.bind("<Return>", lambda _e, e=res_entry: self._normalize_result_entry(e), add="+")
 
         ref_entry = ctk.CTkEntry(
             row_frame, width=155, font=F(12), placeholder_text="12.0 - 15.5"
@@ -2949,7 +2825,7 @@ class CBCApp(ctk.CTk):
         unit_entry.pack(side="left", padx=4)
 
         price_entry = ctk.CTkEntry(
-            row_frame, width=90, font=F(12), placeholder_text="0.00",
+            row_frame, width=90, font=F(12), placeholder_text=T("السعر"),
             validate="key", validatecommand=self._num_entry_vcmd,
         )
         price_text = limit_decimals(price_val)
@@ -3127,22 +3003,34 @@ class CBCApp(ctk.CTk):
 
         threading.Thread(
             target=self._extract_worker,
-            args=(img_path, test_names, self.auto_rotate_var.get()),
+            args=(
+                img_path, test_names, self.auto_rotate_var.get(),
+                self.deskew_var.get(), self._attempts_value(),
+            ),
             daemon=True,
         ).start()
 
-    def _extract_worker(self, img_path, test_names, auto_rotate):
+    def _attempts_value(self) -> int:
         try:
-            results, raw_text, boxes, starred, sources = run_ocr_for_tests(
+            return max(1, min(4, int(str(self.ocr_attempts_var.get()).strip() or "4")))
+        except (TypeError, ValueError):
+            return 4
+
+    def _extract_worker(self, img_path, test_names, auto_rotate, deskew, max_attempts):
+        try:
+            results, raw_text, boxes, starred, sources, confs = run_ocr_for_tests(
                 img_path, test_names, auto_rotate=auto_rotate,
+                max_attempts=max_attempts, deskew=deskew,
                 on_progress=lambda a, b, t: self.after(0, self._set_progress, a, b, t),
             )
-            self.after(0, self._on_extraction_done, results, raw_text, boxes, starred, sources)
+            self.after(0, self._on_extraction_done, results, raw_text, boxes, starred, sources, confs)
         except Exception as exc:
             self.after(0, self._on_extraction_error, str(exc))
 
-    def _on_extraction_done(self, results: dict, raw_text: str, boxes: list, starred: list, sources: dict):
+    def _on_extraction_done(self, results: dict, raw_text: str, boxes: list, starred: list,
+                            sources: dict, confs: dict | None = None):
         self._finish_progress(ok=True)
+        confs = confs or {}
 
         # صورة جديدة = نتائج جديدة: نمسح الذاكرة القديمة حتى لا تظهر نتائج مريض سابق في قالب آخر
         self.result_cache = {}
@@ -3158,10 +3046,7 @@ class CBCApp(ctk.CTk):
                 res_entry.delete(0, "end")
                 val = fix_decimal(val, it["ref_entry"].get().strip(), t_name) if val else ""
                 shown = limit_decimals(format_value(val, t_name)) if val else ""
-                # النتيجة الصفرية أو غير الرقمية تُتجاهل ولا تُعرض
-                if shown and (to_number(shown) is None or is_zero_value(shown)):
-                    shown = ""
-                if shown:
+                if shown and not is_zero_value(shown):
                     res_entry.insert(0, shown)
 
         self._stash_results()
@@ -3178,6 +3063,9 @@ class CBCApp(ctk.CTk):
                 note = suspicious_note(t_name, shown, it["ref_entry"].get().strip())
                 if note:
                     self.log("  " + note)
+                conf = confs.get(t_name, 0.0)
+                if conf and conf < LOW_CONFIDENCE:
+                    self.log(f"  ⚠ ثقة قراءة منخفضة ({conf:.0%}) - راجع القيمة في الصورة.")
             elif t_name in starred:
                 self.log(f"  {t_name} : بدون قيمة (نجوم *** أو NA أو خانة فارغة)")
             else:
@@ -3189,7 +3077,7 @@ class CBCApp(ctk.CTk):
 
         found = sum(
             1 for v in results.values()
-            if v and to_number(v) is not None and not is_zero_value(v)
+            if (v or "").strip() and not is_zero_value(v)
         )
         msg = f"تم استخراج {found} من {len(results)} تحاليل."
         if starred:
@@ -3210,8 +3098,7 @@ class CBCApp(ctk.CTk):
 
         patient_data = self._collect_patient_data()
 
-        rows, skipped_empty = [], []
-        skipped_zero = []
+        rows, skipped_empty, skipped_zero = [], [], []
         for it in self.test_items:
             t_name = it["name_entry"].get().strip()
             if not t_name:
@@ -3221,9 +3108,12 @@ class CBCApp(ctk.CTk):
                 skipped_empty.append(t_name)
                 continue
 
+            # تنسيق القيمة كالنسخة الأصلية مع الحفاظ على القيم الوصفية (<0.5 / Positive)، والصفر يُتجاهل
             formatted = limit_decimals(format_value(raw_res, t_name, keep=True))
-            # النتيجة الصفرية أو غير الرقمية تُتجاهل ولا تُعرض ولا تُطبع
-            if not formatted or to_number(formatted) is None or is_zero_value(formatted):
+            if not formatted:
+                skipped_empty.append(t_name)
+                continue
+            if is_zero_value(formatted):
                 it["result_entry"].delete(0, "end")
                 skipped_zero.append(t_name)
                 continue
@@ -3247,7 +3137,7 @@ class CBCApp(ctk.CTk):
         if skipped_empty:
             self.log(f"تم استبعاد التحاليل التي ليس لها نتيجة: {', '.join(skipped_empty)}")
         if skipped_zero:
-            self.log(f"تم تجاهل نتائج صفرية أو غير رقمية: {', '.join(skipped_zero)}")
+            self.log(f"تم تجاهل النتائج الصفرية: {', '.join(skipped_zero)}")
 
         if not self._temp_pdf_path:
             tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
@@ -3322,7 +3212,8 @@ class CBCApp(ctk.CTk):
         user = self.current_user
         if user:
             label = user.get("display_name") or user.get("username")
-            self.user_label.configure(text=T(f"الحساب: {label}"))
+            role = "مدير" if (user.get("role") or "").lower() == "admin" else "مستخدم"
+            self.user_label.configure(text=T(f"الحساب: {label} ({role})"))
             self.login_btn.configure(text=T("حسابي"))
             self.logout_btn.pack(side="right", padx=(6, 0))
         else:
@@ -3332,6 +3223,102 @@ class CBCApp(ctk.CTk):
                 self.logout_btn.pack_forget()
             except Exception:
                 pass
+
+    def get_db_path(self) -> str:
+        return str(getattr(self.db, "db_path", self.db_path) or self.db_path)
+
+    def set_database_path(self, new_path: str, show_message: bool = True) -> bool:
+        """تغيير قاعدة البيانات المستخدمة (يدعم مجلد مشترك/شبكة لمشاركة نفس القاعدة بين أجهزة)."""
+        new_path = str(new_path or "").strip().strip('"')
+        if not new_path:
+            messagebox.showwarning(T("تنبيه"), T("يرجى تحديد مسار قاعدة البيانات."))
+            return False
+        # السماح باختيار مجلد: نضع ملف القاعدة الافتراضي بداخله
+        if os.path.isdir(new_path):
+            new_path = os.path.join(new_path, "lab_results.db")
+        if os.path.isabs(new_path) or new_path.startswith(("\\\\", "//")):
+            new_path = os.path.normpath(new_path)
+        else:
+            new_path = os.path.normpath(os.path.join(BASE_DIR, new_path))
+
+        current = os.path.normcase(os.path.abspath(self.get_db_path()))
+        target = os.path.normcase(os.path.abspath(new_path))
+        if current == target:
+            self.db_path = self.db.db_path
+            self.config_data["db_path"] = self.db_path
+            try:
+                save_config_to_disk(self.config_data)
+            except Exception:
+                pass
+            if show_message:
+                messagebox.showinfo(T("قاعدة البيانات"), T(f"قاعدة البيانات الحالية هي نفسها:\n{self.db_path}"))
+            return True
+
+        try:
+            self.db.set_path(new_path)
+        except Exception as exc:
+            messagebox.showerror(
+                T("تعذر فتح قاعدة البيانات"),
+                T(f"تعذر فتح/إنشاء قاعدة البيانات:\n{exc}\n\nالمسار: {new_path}"),
+            )
+            return False
+
+        self.db_path = self.db.db_path
+        self.config_data["db_path"] = self.db_path
+        try:
+            save_config_to_disk(self.config_data)
+        except Exception as exc:
+            messagebox.showwarning(T("تنبيه"), T(f"تم فتح قاعدة البيانات لكن تعذر حفظ الإعداد:\n{exc}"))
+
+        # قاعدة مختلفة قد تحتوي حسابات مختلفة؛ نعيد تسجيل الدخول لتجنب الالتباس
+        if self.current_user:
+            self.current_user = None
+            self._refresh_user_indicator()
+
+        self.log(f"تم استخدام قاعدة البيانات: {self.db_path}")
+        if self._log_win_alive():
+            try:
+                self._log_win.refresh_db_path()
+                self._log_win.refresh()
+            except Exception:
+                pass
+        if show_message:
+            messagebox.showinfo(
+                T("قاعدة البيانات"),
+                T(f"تم فتح قاعدة البيانات بنجاح:\n{self.db_path}\n\n"
+                  "يمكن لنسخ البرنامج الأخرى استخدام نفس الملف بعد تحديد هذا المسار."),
+            )
+        return True
+
+    def browse_database_path(self):
+        """اختيار ملف قاعدة بيانات موجود أو جديد."""
+        initial = self.get_db_path()
+        initial_dir = os.path.dirname(initial) if os.path.dirname(initial) else BASE_DIR
+        path = filedialog.askopenfilename(
+            title=T("اختيار قاعدة بيانات السجل"),
+            initialdir=initial_dir,
+            initialfile=os.path.basename(initial) or "lab_results.db",
+            filetypes=[("SQLite DB", "*.db"), ("All files", "*.*")],
+        )
+        if not path:
+            return ""
+        return path
+
+    def browse_new_database_path(self):
+        """تحديد مسار ملف قاعدة بيانات (يمكن أن يكون ملفًا جديدًا على جهاز/شبكة)."""
+        initial = self.get_db_path()
+        initial_dir = os.path.dirname(initial) if os.path.dirname(initial) else BASE_DIR
+        path = filedialog.asksaveasfilename(
+            title=T("تحديد مكان قاعدة بيانات السجل"),
+            initialdir=initial_dir,
+            initialfile=os.path.basename(initial) or "lab_results.db",
+            defaultextension=".db",
+            filetypes=[("SQLite DB", "*.db"), ("All files", "*.*")],
+            confirmoverwrite=False,
+        )
+        if not path:
+            return ""
+        return path
 
     def logout(self):
         if not self.current_user:
@@ -3368,16 +3355,19 @@ class CBCApp(ctk.CTk):
                 return
 
         rows = []
-        ignored = []
+        ignored_zero = []
         for it in self.test_items:
             t_name = it["name_entry"].get().strip()
             raw_res = it["result_entry"].get().strip()
             if not t_name or not raw_res:
                 continue
+            # تنسيق القيمة كالنسخة الأصلية مع الحفاظ على القيم الوصفية، والصفر لا يُحفظ
             formatted = limit_decimals(format_value(raw_res, t_name, keep=True))
-            # النتيجة الصفرية أو غير الرقمية لا تُحفظ ولا تُطبع
-            if not formatted or to_number(formatted) is None or is_zero_value(formatted):
-                ignored.append(t_name)
+            if not formatted:
+                continue
+            if is_zero_value(formatted):
+                it["result_entry"].delete(0, "end")
+                ignored_zero.append(t_name)
                 continue
             rows.append((
                 t_name, formatted,
@@ -3386,8 +3376,8 @@ class CBCApp(ctk.CTk):
                 limit_decimals(it["price_entry"].get().strip()),
             ))
 
-        if ignored:
-            self.log(f"تم تجاهل نتائج صفرية أو غير رقمية: {', '.join(ignored)}")
+        if ignored_zero:
+            self.log(f"تم تجاهل النتائج الصفرية: {', '.join(ignored_zero)}")
 
         if not rows:
             messagebox.showwarning(T("لا توجد نتائج"), T("لا يوجد أي تحليل له قيمة لحفظها."))
@@ -3451,12 +3441,26 @@ class CBCApp(ctk.CTk):
             pass
         self._preview_win = None
 
+        def _log_after_print():
+            try:
+                operator = self._collect_patient_data().get("operator_name", "")
+                self.db.log_print(
+                    [(record["id"], record["patient"].get("patient_name", ""))],
+                    operator=operator, print_type="result_invoice",
+                )
+                self.log(f"تمت طباعة السجل رقم {record['id']}.")
+            except Exception as exc:
+                self.log(f"تعذر تسجيل عملية الطباعة: {exc}")
+
         path = self._ensure_db_preview_path()
         try:
             template = record["template"] or self.current_template_name
             result_rows = [tuple(row)[:4] for row in record["rows"]]
             generate_cbc_pdf(path, record["patient"], template, result_rows)
-            win = PDFPreviewWindow(self, path, self.log)
+            win = PDFPreviewWindow(
+                self, path, self.log,
+                on_print_success=_log_after_print if print_now else None,
+            )
             self._preview_win = win
             if print_now:
                 win.after(300, win.open_print_dialog)
