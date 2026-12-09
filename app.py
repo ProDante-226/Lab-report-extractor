@@ -8,7 +8,7 @@ import tempfile
 import threading
 from datetime import datetime
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 # في وضع windowed (exe بدون نافذة أوامر) لا يوجد stdout، وEasyOCR يطبع تقدم التحميل فيحدث خطأ
 if sys.stdout is None:
@@ -38,6 +38,8 @@ try:
     HAS_WIN32_PRINT = True
 except ImportError:
     HAS_WIN32_PRINT = False
+
+from lab_database import LabDatabase
 
 
 # ============================================================
@@ -475,6 +477,86 @@ def format_value(raw_val: str, name: str = "", keep: bool = False) -> str:
     return f"{num:.1f}"
 
 
+# ---------- ضبط المدخلات الرقمية (النتيجة / السعر / المدى المرجعي) ----------
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+
+_NUMERIC_ENTRY_RE = re.compile(r"[0-9]*(?:\.[0-9]{0,2})?")
+_DASH_CHARS = "‐‑‒–—―−ـ"
+
+
+def normalize_digits(text: str) -> str:
+    """تحويل الأرقام العربية/الفارسية إلى أرقام إنجليزية وتوحيد الفاصلة العشرية."""
+    return (str(text or "").translate(_ARABIC_DIGITS)
+            .replace("٫", ".").replace("،", "."))
+
+
+def is_numeric_entry(proposed: str, allow_range: bool = False) -> bool:
+    """التحقق أثناء الكتابة: النتيجة/السعر أرقام فقط. المدى المرجعي يقبل أي شيء."""
+    if allow_range:
+        return True
+    return _NUMERIC_ENTRY_RE.fullmatch(normalize_digits(proposed)) is not None
+
+
+def normalize_ref(text: str) -> str:
+    """يقبل المدى المرجعي أي قيمة؛ ويضبط تلقائيًا الصيغ الرقمية فقط (a - b)."""
+    original = str(text or "").strip()
+    if not original:
+        return ""
+    txt = normalize_digits(original)
+    txt = txt.replace("،", ".").replace("٫", ".").replace(",", ".")
+    for dash in _DASH_CHARS:
+        txt = txt.replace(dash, "-")
+    txt = re.sub(r"\s+", " ", txt).strip()
+    range_match = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*-\s*([0-9]*\.?[0-9]+)", txt)
+    if range_match:
+        lo = limit_decimals(range_match.group(1))
+        hi = limit_decimals(range_match.group(2))
+        return f"{lo} - {hi}"
+    if re.fullmatch(r"[0-9]*\.?[0-9]*", txt) and re.search(r"[0-9]", txt):
+        return limit_decimals(txt)
+    # أي نص آخر (مثل Up to 50 أو >= 95 أو Therapeutic Range) يبقى كما هو
+    return original
+
+
+def to_number(text: str):
+    """يرجع القيمة الرقمية أو None إذا كان النص غير رقمي."""
+    try:
+        return float(normalize_digits(text).replace(",", ".").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def is_zero_value(text: str) -> bool:
+    """هل القيمة صفر؟ (0 / 0.0 / 0.00) تُتجاهل في العرض والحفظ والطباعة."""
+    number = to_number(text)
+    return number is not None and number == 0.0
+
+
+def limit_decimals(text: str, places: int = 2) -> str:
+    """تقييد الرقم بمنزلتين عشريتين كحد أقصى مع إزالة الأصفار الزائدة."""
+    clean = normalize_digits(text).replace(",", ".").strip()
+    if not clean:
+        return ""
+    number = to_number(clean)
+    if number is None:
+        return clean
+    out = f"{number:.{places}f}"
+    if "." in out:
+        out = out.rstrip("0").rstrip(".")
+    return out or "0"
+
+
+def limit_ref_decimals(ref: str, places: int = 2) -> str:
+    """ضبط المدى المرجعي إلى صيغة موحّدة a - b بمنزلتين عشريتين كحد أقصى."""
+    normalized = normalize_ref(ref)
+    if not normalized:
+        return ""
+    parts = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*-\s*([0-9]*\.?[0-9]+)", normalized)
+    if parts:
+        return f"{limit_decimals(parts.group(1), places)} - {limit_decimals(parts.group(2), places)}"
+    return normalized
+
+
 def preprocess_image(image_path: str, rotate_code=None, upscale: bool = False):
     img = cv2.imread(image_path)
     if img is None:
@@ -869,8 +951,20 @@ class ReportCanvas(canvas.Canvas):
         draw_text(self, mx + 0.45 * uw, 24 * mm, f"Page {i} of {total}", align="center",
                   serif=True, bold=True, size=10, color=ink)
         if i == total:
-            draw_text(self, mx + 0.93 * uw, 42 * mm, "Signature", align="right",
+            right = mx + 0.93 * uw
+            # خانة توقيع منشئ السجل (اسم المستخدم المسجل)
+            draw_text(self, right, 42 * mm, "Signature", align="right",
                       serif=True, bold=True, size=11, color=ink)
+            operator = self._footer.get("operator", "")
+            if operator:
+                draw_text(self, right, 37 * mm, operator, align="right",
+                          serif=True, size=10, color=ink)
+            # في الجه المقابل: مدير المعمل والاسم المكتوب في بيانات المريض
+            if "lab_manager" in self._footer:
+                draw_text(self, mx, 42 * mm, "مدير المعمل", serif=True, bold=True, size=11, color=ink)
+                lab_manager = self._footer.get("lab_manager", "")
+                if lab_manager:
+                    draw_text(self, mx, 37 * mm, lab_manager, serif=True, size=10, color=ink)
 
 
 def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_rows: list[tuple[str, str, str, str]]):
@@ -890,8 +984,14 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
     def X(f):  # موضع أفقي كنسبة من عرض الجدول
         return margin_x + f / 0.97 * usable_w
 
-    c = ReportCanvas(output_path, pagesize=A4, footer={"printed": datetime.now().strftime("%d/%m/%Y %H:%M")})
+    c = ReportCanvas(output_path, pagesize=A4, footer={
+        "printed": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "operator": (data.get("operator_name") or "").strip(),
+        "lab_manager": (data.get("lab_manager") or "").strip(),
+    })
     title = report_title(template_title)
+    # تجاهل أي نتيجة صفرية (حتى في السجلات القديمة) فلا تُعرض ولا تُطبع
+    test_rows = [r for r in test_rows if not is_zero_value(r[1])]
     main_rows, diff_pairs = split_report_rows(test_rows)
     has_abs = any(r is not None for _l, r in diff_pairs)
 
@@ -903,14 +1003,12 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
         draw_text(c, margin_x, top_y, "Arab Republic Of Egypt", size=11, color=ink)
         draw_text(c, margin_x, top_y - step, "General Authority Of Healthcare", size=11, color=ink)
         draw_text(c, margin_x, top_y - 2 * step, "Aswan Oncology Center", size=11, color=ink)
-        draw_text(c, margin_x, top_y - 20 * mm, "Lab Manager:", serif=True, bold=True, size=11, color=ink)
 
         if PDF_FONT_OK:
             right = margin_x + usable_w
             draw_text(c, right, top_y, "جمهورية مصر العربية", align="right", size=11, color=ink)
             draw_text(c, right, top_y - step, "الهيئة العامة للرعاية الصحية", align="right", size=11, color=ink)
             draw_text(c, right, top_y - 2 * step, "مركز أورام أسوان", align="right", size=11, color=ink)
-            draw_text(c, right, top_y - 20 * mm, "مدير المعمل:", align="right", size=10, color=ink)
 
         if os.path.exists(LOGO_FILE):
             try:
@@ -921,7 +1019,7 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
 
         c.setStrokeColor(line_col)
         c.setLineWidth(0.5)
-        c.line(margin_x, top_y - 26 * mm, margin_x + usable_w, top_y - 26 * mm)
+        c.line(margin_x, top_y - 21 * mm, margin_x + usable_w, top_y - 21 * mm)
 
         def g(key):
             return (data.get(key) or "").strip()
@@ -934,7 +1032,7 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
             draw_text(c, colon_x, y, ":", size=10.5, color=ink)
             draw_text(c, value_x, y, value or "-", size=10.5, color=ink, max_w=max_w)
 
-        y0 = top_y - 34 * mm
+        y0 = top_y - 29 * mm
         rs = 6.4 * mm
         name_w = X(0.50) - X(0.19) - 2 * mm
         field(X(0.0), X(0.172), X(0.185), y0, "Patient Name", g("patient_name"), name_w)
@@ -945,16 +1043,15 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
 
         right_w = X(0.97) - X(0.73)
         field(X(0.52), X(0.715), X(0.73), y0, "Lab No.", g("lab_no"), right_w)
-        field(X(0.52), X(0.715), X(0.73), y0 - rs, "Sampling Date", g("sampling_date"), right_w)
-        field(X(0.52), X(0.715), X(0.73), y0 - 2 * rs, "Verification Date", g("verification_date"), right_w)
-        field(X(0.52), X(0.715), X(0.73), y0 - 3 * rs, "Referring Doctor", g("doctor"), right_w)
+        field(X(0.52), X(0.715), X(0.73), y0 - rs, "National ID", g("national_id"), right_w)
+        field(X(0.52), X(0.715), X(0.73), y0 - 2 * rs, "Referring Doctor", g("doctor"), right_w)
 
         c.setStrokeColor(line_col)
-        c.line(margin_x, top_y - 58 * mm, margin_x + usable_w, top_y - 58 * mm)
+        c.line(margin_x, top_y - 53 * mm, margin_x + usable_w, top_y - 53 * mm)
 
-        draw_text(c, width / 2, top_y - 67 * mm, title, align="center", serif=True, bold=True,
+        draw_text(c, width / 2, top_y - 62 * mm, title, align="center", serif=True, bold=True,
                   italic=True, underline=True, size=15, color=ink)
-        return top_y - 72 * mm
+        return top_y - 67 * mm
 
     def continuation_page():
         c.showPage()
@@ -1055,6 +1152,98 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
                 y = diff_header(continuation_page())
             draw_diff_row(y - diff_row_h + 2.4 * mm, left, right)
             y -= diff_row_h
+
+    c.showPage()
+    c.save()
+
+
+def generate_invoice_pdf(output_path: str, data: dict, template_title: str, test_rows: list):
+    """فاتورة تحاليل مبسطة (صفحة مستقلة) تُدمج مع التقرير حسب نوع الطباعة.
+    تعرض بيانات المريض والحساب الذي أنشأ السجل وقائمة التحاليل مع السعر والإجمالي."""
+    register_pdf_fonts()
+    width, height = A4
+    margin_x = 14 * mm
+    usable_w = width - 2 * margin_x
+    ink = colors.HexColor("#1A1A1A")
+    gray = colors.HexColor("#555555")
+    line_col = colors.HexColor("#8A8A8A")
+
+    def g(key):
+        return (data.get(key) or "").strip()
+
+    def cx(f):
+        return margin_x + f * usable_w
+
+    c = ReportCanvas(output_path, pagesize=A4, footer={"printed": datetime.now().strftime("%d/%m/%Y %H:%M")})
+
+    top = height - 18 * mm
+    draw_text(c, width / 2, top, "Invoice", align="center", serif=True, bold=True, size=20, color=ink)
+    draw_text(c, width / 2, top - 8 * mm, "فاتورة تحاليل", align="center", size=14, color=ink)
+
+    right = margin_x + usable_w
+    draw_text(c, margin_x, top - 20 * mm, "Aswan Oncology Center", size=11, color=ink)
+    draw_text(c, margin_x, top - 26 * mm, "General Authority Of Healthcare", size=10, color=gray)
+
+    created = g("created_at")[:10].replace("-", "/") or datetime.now().strftime("%d/%m/%Y")
+    draw_text(c, right, top - 20 * mm, f"Invoice No: {g('invoice_no') or '-'}", align="right", size=11, color=ink)
+    draw_text(c, right, top - 26 * mm, f"Date: {created}", align="right", size=11, color=ink)
+    draw_text(c, right, top - 32 * mm, f"By: {g('operator_name') or '-'}", align="right", size=11, color=ink)
+    if g("operator_info"):
+        draw_text(c, right, top - 38 * mm, f"Details: {g('operator_info')}", align="right", size=10, color=gray)
+
+    c.setStrokeColor(line_col)
+    c.setLineWidth(0.6)
+    c.line(margin_x, top - 42 * mm, right, top - 42 * mm)
+
+    y = top - 50 * mm
+    draw_text(c, margin_x, y, f"Patient Name: {g('patient_name') or '-'}", size=11, color=ink)
+    draw_text(c, margin_x, y - 6 * mm, f"Patient No: {g('patient_no') or '-'}", size=11, color=ink)
+    draw_text(c, margin_x, y - 12 * mm, f"National ID: {g('national_id') or '-'}", size=11, color=ink)
+    draw_text(c, cx(0.55), y, f"Sex: {g('sex') or '-'}", size=11, color=ink)
+    draw_text(c, cx(0.55), y - 6 * mm, f"Age: {g('age') or '-'}", size=11, color=ink)
+    draw_text(c, cx(0.55), y - 12 * mm, f"Phone/Location: {g('location') or '-'}", size=11, color=ink)
+
+    ty = y - 22 * mm
+    header_h = 8 * mm
+    draw_text(c, width / 2, ty + 2 * mm, "Test List", align="center", serif=True, bold=True, size=12, color=ink)
+    c.setFillColor(colors.HexColor("#F4F4F4"))
+    c.setStrokeColor(line_col)
+    c.setLineWidth(0.6)
+    c.rect(margin_x, ty - header_h, usable_w, header_h, stroke=1, fill=1)
+    draw_text(c, margin_x + 2 * mm, ty - header_h + 2.6 * mm, "Test", size=9.5, color=ink)
+    draw_text(c, cx(0.62), ty - header_h + 2.6 * mm, "Unit", align="center", size=9.5, color=ink)
+    draw_text(c, cx(0.84), ty - header_h + 2.6 * mm, "Price", align="center", size=9.5, color=ink)
+
+    row_h = 7.5 * mm
+    yy = ty - header_h
+    bottom_limit = 42 * mm
+    total_value = 0.0
+    total_found = False
+    for row in test_rows:
+        name, value, ref, unit, price = (list(row) + ["", "", "", "", ""])[:5]
+        try:
+            total_value += float(str(price).replace(",", "").strip())
+            total_found = True
+        except (TypeError, ValueError):
+            pass
+        if yy - row_h < bottom_limit:
+            c.showPage()
+            yy = height - 25 * mm
+        draw_text(c, margin_x + 2 * mm, yy - row_h + 2.6 * mm, name, size=10, color=ink,
+                  max_w=cx(0.58) - margin_x)
+        draw_text(c, cx(0.62), yy - row_h + 2.6 * mm, unit or "", align="center", size=10, color=ink,
+                  max_w=cx(0.78) - cx(0.62))
+        draw_text(c, cx(0.84), yy - row_h + 2.6 * mm, str(price or ""), align="center", size=10, color=ink)
+        c.setStrokeColor(colors.HexColor("#DDDDDD"))
+        c.setLineWidth(0.3)
+        c.line(margin_x, yy - row_h, right, yy - row_h)
+        yy -= row_h
+
+    if total_found:
+        draw_text(c, right, yy - 4 * mm, f"Total: {total_value:g}", align="right", bold=True,
+                  size=11, color=ink)
+
+    draw_text(c, right, 30 * mm, "Signature: ____________________", align="right", size=10.5, color=gray)
 
     c.showPage()
     c.save()
@@ -1446,6 +1635,685 @@ class ImagePreviewWindow(ctk.CTkToplevel):
 
 
 # ============================================================
+# أدوات مساعدة للسجل (تاريخ / عرض)
+# ============================================================
+PRINT_TYPE_NAMES = {
+    "result_invoice": "نتيجة + فاتورة",
+    "result": "نتيجة فقط",
+    "invoice": "فاتورة فقط",
+}
+
+
+def normalize_date_input(value: str) -> str:
+    """يحوّل تاريخ المستخدم (DD/MM/YYYY أو YYYY-MM-DD) إلى YYYY-MM-DD. يرجع '' إذا كان غير صالح."""
+    value = (value or "").strip()
+    if not value:
+        return ""
+    m = re.fullmatch(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", value)
+    if m:
+        y, mo, d = m.groups()
+        return f"{int(y):04d}-{int(mo):02d}-{int(d):02d}"
+    m = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})[-/](\d{4})", value)
+    if m:
+        d, mo, y = m.groups()
+        return f"{int(y):04d}-{int(mo):02d}-{int(d):02d}"
+    return ""
+
+
+def display_datetime(value: str) -> str:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S").strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return value or ""
+
+
+ORDER_OPTIONS = {
+    "الاسم (أبجديًا)": "name",
+    "الأحدث أولًا": "newest",
+    "الأقدم أولًا": "oldest",
+    "رقم المريض": "number",
+}
+
+PRINT_TYPE_LABELS = {value: key for key, value in PRINT_TYPE_NAMES.items()}
+
+
+def build_reports_pdf(output_path: str, records, print_type: str = "result_invoice",
+                      template_fallback: str = "") -> None:
+    """بناء ملف PDF واحد من عدة سجلات: نتيجة و/أو فاتورة حسب نوع الطباعة، ثم دمجها."""
+    parts = []
+    tmpdir = tempfile.mkdtemp(prefix="labrep_")
+    try:
+        for i, rec in enumerate(records):
+            template = rec.get("template") or template_fallback or ""
+            patient = dict(rec.get("patient") or {})
+            patient["created_at"] = rec.get("created_at", "")
+            if print_type in ("result_invoice", "result"):
+                part = os.path.join(tmpdir, f"{i}_result.pdf")
+                result_rows = [tuple(row)[:4] for row in (rec.get("rows") or [])]
+                generate_cbc_pdf(part, patient, template, result_rows)
+                parts.append(part)
+            if print_type in ("result_invoice", "invoice"):
+                part = os.path.join(tmpdir, f"{i}_invoice.pdf")
+                generate_invoice_pdf(part, patient, template, rec.get("rows") or [])
+                parts.append(part)
+
+        if not parts:
+            raise ValueError("لا يوجد ما يمكن طباعته.")
+
+        merged = fitz.open()
+        try:
+            for part in parts:
+                src = fitz.open(part)
+                try:
+                    merged.insert_pdf(src)
+                finally:
+                    src.close()
+            merged.save(output_path)
+        finally:
+            merged.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# ============================================================
+# نافذة سجل الطباعة
+# ============================================================
+class PrintLogWindow(ctk.CTkToplevel):
+    """يعرض عمليات الطباعة المسجلة (نوع الطباعة + الحساب الذي قام بها)."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.parent = parent
+        self.db = db
+        self.title(T("سجل الطباعة"))
+        self.geometry("860x480")
+        self.minsize(640, 360)
+        register_child_window(self)
+        set_window_icon(self)
+        self.after(100, self.lift)
+        self._build_ui()
+        self.refresh()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _build_ui(self):
+        table_frame = ctk.CTkFrame(self, fg_color="transparent")
+        table_frame.pack(fill="both", expand=True, padx=14, pady=14)
+
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "PrintLog.Treeview",
+            background="#2B2B2B", fieldbackground="#2B2B2B", foreground="#E6E6E6",
+            rowheight=27, borderwidth=0,
+        )
+        style.configure(
+            "PrintLog.Treeview.Heading",
+            background="#1F4E78", foreground="#FFFFFF", relief="flat",
+            font=("Tahoma", 10, "bold"),
+        )
+        style.map("PrintLog.Treeview", background=[("selected", "#1E6F50")])
+
+        columns = ("id", "report_id", "patient", "type", "operator", "created")
+        headers = {
+            "id": "#",
+            "report_id": T("رقم السجل"),
+            "patient": T("اسم المريض"),
+            "type": T("نوع الطباعة"),
+            "operator": T("الحساب"),
+            "created": T("التاريخ والوقت"),
+        }
+        widths = {"id": 50, "report_id": 90, "patient": 210, "type": 150, "operator": 150, "created": 160}
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings",
+                                 style="PrintLog.Treeview", selectmode="browse")
+        for col in columns:
+            self.tree.heading(col, text=headers[col], anchor="center")
+            self.tree.column(col, width=widths[col], anchor="w" if col in ("patient", "operator") else "center")
+        self.tree.pack(side="left", fill="both", expand=True)
+
+        vsb = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        vsb.pack(side="right", fill="y")
+        self.tree.configure(yscrollcommand=vsb.set)
+
+        bottom = ctk.CTkFrame(self, fg_color="transparent")
+        bottom.pack(fill="x", padx=14, pady=(4, 12))
+        self.count_lbl = ctk.CTkLabel(bottom, text="", font=F(12, True), anchor="w")
+        self.count_lbl.pack(side="left", padx=6)
+        ctk.CTkButton(bottom, text=T("تحديث"), width=90, font=F(12), command=self.refresh).pack(
+            side="right", padx=5
+        )
+        ctk.CTkButton(bottom, text=T("إغلاق"), width=90, fg_color="#5A6268", hover_color="#43494F",
+                      font=F(12), command=self.on_close).pack(side="right", padx=5)
+
+    def refresh(self):
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        try:
+            rows = self.db.get_print_log()
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل الطباعة:\n{exc}"), parent=self)
+            return
+        for row in rows:
+            self.tree.insert("", "end", values=(
+                row.get("id", ""),
+                row.get("report_id", ""),
+                row.get("patient_name") or "-",
+                PRINT_TYPE_NAMES.get(row.get("print_type", ""), row.get("print_type") or "-"),
+                row.get("operator_name") or "-",
+                display_datetime(row.get("created_at", "")),
+            ))
+        self.count_lbl.configure(text=T(f"عدد العمليات: {len(rows)}"))
+
+    def on_close(self):
+        try:
+            if getattr(self.parent, "_print_log_win", None) is self:
+                self.parent._print_log_win = None
+            elif getattr(self.parent.parent, "_print_log_win", None) is self:
+                self.parent.parent._print_log_win = None
+        except Exception:
+            pass
+        self.destroy()
+
+
+# ============================================================
+# نافذة تسجيل الدخول وإدارة الحسابات
+# ============================================================
+class LoginWindow(ctk.CTkToplevel):
+    """تسجيل الدخول وإنشاء حساب وتعديل الحساب وتغيير كلمة المرور."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.parent = parent
+        self.db = db
+        self.title(T("تسجيل الدخول / إدارة الحساب"))
+        self.geometry("470x600")
+        self.minsize(440, 560)
+        register_child_window(self)
+        set_window_icon(self)
+        self.after(100, self.lift)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._build_ui()
+
+    def _entry(self, master, label, show=None, value=""):
+        ctk.CTkLabel(master, text=label, font=F(12, True), anchor="w").pack(fill="x", padx=16, pady=(10, 2))
+        entry = ctk.CTkEntry(master, font=F(12), show=show)
+        entry.pack(fill="x", padx=16)
+        if value:
+            entry.insert(0, value)
+        return entry
+
+    def _build_ui(self):
+        tabs = ctk.CTkTabview(self)
+        tabs.pack(fill="both", expand=True, padx=12, pady=12)
+        login_tab = tabs.add(T("تسجيل الدخول"))
+        create_tab = tabs.add(T("إنشاء حساب"))
+        edit_tab = tabs.add(T("تعديل حساب"))
+        password_tab = tabs.add(T("تغيير كلمة المرور"))
+
+        current = self.parent.current_user or {}
+
+        # ---------- تبويب الدخول ----------
+        self.login_status = ctk.CTkLabel(
+            login_tab,
+            text=T("لا توجد حسابات بعد. استخدم تبويب «إنشاء حساب».")
+            if self.db.count_users() == 0 else T("أدخل بيانات الحساب لتسجيل الدخول."),
+            font=F(12), wraplength=390, justify="right",
+        )
+        self.login_status.pack(fill="x", padx=16, pady=(12, 2))
+        self.login_user = self._entry(login_tab, T("اسم المستخدم"), value=current.get("username", ""))
+        self.login_pass = self._entry(login_tab, T("كلمة المرور"), show="*")
+        self.login_pass.bind("<Return>", lambda _e: self.do_login())
+        ctk.CTkButton(login_tab, text=T("دخول"), height=36, font=F(13, True),
+                      command=self.do_login).pack(fill="x", padx=16, pady=(18, 6))
+        if current:
+            ctk.CTkButton(login_tab, text=T("تسجيل الخروج من الحساب الحالي"), height=32,
+                          font=F(12), fg_color="#8B2635", hover_color="#641B26",
+                          command=self.do_logout).pack(fill="x", padx=16, pady=4)
+
+        # ---------- تبويب إنشاء حساب ----------
+        self.create_user = self._entry(create_tab, T("اسم المستخدم"))
+        self.create_display = self._entry(create_tab, T("الاسم الكامل (اختياري)"))
+        self.create_pass = self._entry(create_tab, T("كلمة المرور"), show="*")
+        self.create_pass2 = self._entry(create_tab, T("تأكيد كلمة المرور"), show="*")
+        ctk.CTkButton(create_tab, text=T("إنشاء الحساب"), height=36, font=F(13, True),
+                      command=self.do_create).pack(fill="x", padx=16, pady=(18, 6))
+
+        # ---------- تبويب تعديل الحساب ----------
+        self.edit_user = self._entry(edit_tab, T("اسم المستخدم الحالي"), value=current.get("username", ""))
+        self.edit_pass = self._entry(edit_tab, T("كلمة المرور الحالية"), show="*")
+        self.edit_new_user = self._entry(edit_tab, T("اسم المستخدم الجديد (اختياري)"))
+        self.edit_display = self._entry(edit_tab, T("الاسم الكامل"), value=current.get("display_name", ""))
+        ctk.CTkButton(edit_tab, text=T("حفظ التعديلات"), height=36, font=F(13, True),
+                      command=self.do_edit).pack(fill="x", padx=16, pady=(18, 6))
+
+        # ---------- تبويب تغيير كلمة المرور ----------
+        self.pwd_user = self._entry(password_tab, T("اسم المستخدم"), value=current.get("username", ""))
+        self.pwd_old = self._entry(password_tab, T("كلمة المرور الحالية"), show="*")
+        self.pwd_new = self._entry(password_tab, T("كلمة المرور الجديدة"), show="*")
+        self.pwd_new2 = self._entry(password_tab, T("تأكيد كلمة المرور الجديدة"), show="*")
+        ctk.CTkButton(password_tab, text=T("تغيير كلمة المرور"), height=36, font=F(13, True),
+                      command=self.do_change_password).pack(fill="x", padx=16, pady=(18, 6))
+
+        if self.db.count_users() == 0:
+            tabs.set(T("إنشاء حساب"))
+
+        ctk.CTkButton(self, text=T("إغلاق"), width=110, height=32, fg_color="#5A6268",
+                      hover_color="#43494F", font=F(12), command=self.on_close).pack(pady=(0, 12))
+
+    # ---------- الإجراءات ----------
+    def do_login(self):
+        user = self.db.verify_user(self.login_user.get(), self.login_pass.get())
+        if user is None:
+            messagebox.showerror(T("خطأ"), T("اسم المستخدم أو كلمة المرور غير صحيحة."), parent=self)
+            return
+        self.parent.apply_login(user)
+        messagebox.showinfo(T("تم الدخول"), T(f"مرحبًا {user['username']}"), parent=self)
+        self.on_close()
+
+    def do_logout(self):
+        if not self.parent.current_user:
+            return
+        if not messagebox.askyesno(T("تسجيل الخروج"), T("هل تريد تسجيل الخروج من الحساب الحالي؟"), parent=self):
+            return
+        self.parent.apply_login(None)
+        messagebox.showinfo(T("تم الخروج"), T("تم تسجيل الخروج."), parent=self)
+        self.on_close()
+
+    def do_create(self):
+        if self.create_pass.get() != self.create_pass2.get():
+            messagebox.showerror(T("خطأ"), T("كلمتا المرور غير متطابقتين."), parent=self)
+            return
+        try:
+            user = self.db.create_user(
+                self.create_user.get(), self.create_pass.get(), self.create_display.get()
+            )
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(str(exc)), parent=self)
+            return
+        self.parent.apply_login(user)
+        messagebox.showinfo(T("تم إنشاء الحساب"), T(f"تم إنشاء الحساب وتسجيل الدخول باسم: {user['username']}"),
+                            parent=self)
+        self.on_close()
+
+    def do_edit(self):
+        try:
+            user = self.db.update_user(
+                self.edit_user.get(), self.edit_pass.get(),
+                new_username=self.edit_new_user.get(), display_name=self.edit_display.get(),
+            )
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(str(exc)), parent=self)
+            return
+        self.parent.apply_login(user)
+        messagebox.showinfo(T("تم التعديل"), T("تم حفظ بيانات الحساب."), parent=self)
+        self.on_close()
+
+    def do_change_password(self):
+        if self.pwd_new.get() != self.pwd_new2.get():
+            messagebox.showerror(T("خطأ"), T("كلمتا المرور الجديدتان غير متطابقتين."), parent=self)
+            return
+        try:
+            self.db.change_password(self.pwd_user.get(), self.pwd_old.get(), self.pwd_new.get())
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(str(exc)), parent=self)
+            return
+        messagebox.showinfo(T("تم التغيير"), T("تم تغيير كلمة المرور بنجاح."), parent=self)
+        self.on_close()
+
+    def on_close(self):
+        try:
+            if getattr(self.parent, "_login_win", None) is self:
+                self.parent._login_win = None
+        except Exception:
+            pass
+        self.destroy()
+
+
+# ============================================================
+# نافذة سجل النتائج (قاعدة البيانات)
+# ============================================================
+class ResultsLogWindow(ctk.CTkToplevel):
+    """سجل النتائج المحفوظة: يفتح افتراضيًا على نتائج اليوم مع بحث ونطاق تاريخ وترتيب."""
+
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.parent = parent
+        self.db = db
+        self.title(T("سجل النتائج المحفوظة"))
+        self.geometry("1180x720")
+        self.minsize(900, 520)
+        register_child_window(self)
+        set_window_icon(self)
+        self.after(100, self.lift)
+        self._records: dict = {}
+        self._print_log_win = None
+        self._build_ui()
+        # العرض الافتراضي: نتائج اليوم فقط لتسريع الفتح عند وجود سجلات كثيرة
+        today = datetime.now().strftime("%d/%m/%Y")
+        self.date_from_var.set(today)
+        self.date_to_var.set(today)
+        self.refresh()
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ---------- بناء الواجهة ----------
+    def _build_ui(self):
+        top = ctk.CTkFrame(self)
+        top.pack(fill="x", padx=14, pady=(14, 6))
+
+        # نطاق التاريخ + أزرار سريعة
+        date_row = ctk.CTkFrame(top, fg_color="transparent")
+        date_row.pack(fill="x", pady=(2, 4))
+        ctk.CTkLabel(date_row, text=T("من تاريخ:"), font=F(12, True)).pack(side="left", padx=(10, 4))
+        self.date_from_var = tk.StringVar()
+        ctk.CTkEntry(date_row, textvariable=self.date_from_var, width=130, font=F(12),
+                     placeholder_text="DD/MM/YYYY").pack(side="left", padx=4)
+        ctk.CTkLabel(date_row, text=T("إلى تاريخ:"), font=F(12, True)).pack(side="left", padx=(12, 4))
+        self.date_to_var = tk.StringVar()
+        ctk.CTkEntry(date_row, textvariable=self.date_to_var, width=130, font=F(12),
+                     placeholder_text="DD/MM/YYYY").pack(side="left", padx=4)
+        ctk.CTkButton(date_row, text=T("الكل"), width=64, font=F(12), fg_color="#5A6268",
+                      hover_color="#43494F", command=self._set_all_dates).pack(side="left", padx=(12, 4))
+        ctk.CTkButton(date_row, text=T("هذا الشهر"), width=90, font=F(12, True), fg_color="#8B2635",
+                      hover_color="#641B26", command=self._set_this_month).pack(side="left", padx=4)
+        ctk.CTkButton(date_row, text=T("اليوم"), width=64, font=F(12, True), fg_color="#1F4E78",
+                      hover_color="#153754", command=self._set_today).pack(side="left", padx=4)
+
+        # البحث والترتيب ونوع الطباعة
+        filter_row = ctk.CTkFrame(top, fg_color="transparent")
+        filter_row.pack(fill="x", pady=4)
+        ctk.CTkLabel(filter_row, text=T("بحث:"), font=F(12, True)).pack(side="left", padx=(10, 4))
+        self.query_var = tk.StringVar()
+        search_entry = ctk.CTkEntry(filter_row, textvariable=self.query_var, width=300, font=F(12),
+                                    placeholder_text=T("اسم المريض أو الرقم القومي أو رقم الفاتورة"))
+        search_entry.pack(side="left", padx=4)
+        search_entry.bind("<Return>", lambda _e: self.refresh())
+
+        ctk.CTkLabel(filter_row, text=T("ترتيب حسب:"), font=F(12, True)).pack(side="left", padx=(16, 4))
+        self.order_var = tk.StringVar(value=list(ORDER_OPTIONS.keys())[0])
+        ctk.CTkComboBox(filter_row, values=list(ORDER_OPTIONS.keys()), variable=self.order_var,
+                        width=155, font=F(12), dropdown_font=F(12),
+                        command=lambda _v: self.refresh()).pack(side="left", padx=4)
+
+        ctk.CTkLabel(filter_row, text=T("نوع الطباعة:"), font=F(12, True)).pack(side="left", padx=(16, 4))
+        self.print_type_var = tk.StringVar(value=PRINT_TYPE_NAMES["result_invoice"])
+        ctk.CTkComboBox(filter_row, values=list(PRINT_TYPE_NAMES.values()),
+                        variable=self.print_type_var, width=160, font=F(12),
+                        dropdown_font=F(12)).pack(side="left", padx=4)
+
+        # أزرار الإجراءات الجماعية
+        action_row = ctk.CTkFrame(top, fg_color="transparent")
+        action_row.pack(fill="x", pady=(4, 2))
+        ctk.CTkButton(action_row, text=T("تحديث"), width=80, font=F(12, True),
+                      command=self.refresh).pack(side="left", padx=(10, 4))
+        self.delete_btn = ctk.CTkButton(
+            action_row, text=T("حذف المحدد (0)"), width=130, font=F(12, True),
+            fg_color="#8B2635", hover_color="#641B26", command=self.delete_selected,
+        )
+        self.delete_btn.pack(side="left", padx=4)
+        self.print_btn = ctk.CTkButton(
+            action_row, text=T("طباعة المحدد (0)"), width=140, font=F(12, True),
+            fg_color="#8B2635", hover_color="#641B26",
+            command=lambda: self.open_selected(print_now=True),
+        )
+        self.print_btn.pack(side="left", padx=4)
+        ctk.CTkButton(action_row, text=T("تحديد الكل"), width=100, font=F(12), fg_color="#1F4E78",
+                      hover_color="#153754", command=self.select_all).pack(side="left", padx=4)
+        ctk.CTkButton(action_row, text=T("سجل الطباعة"), width=110, font=F(12), fg_color="#5A6268",
+                      hover_color="#43494F", command=self.open_print_log).pack(side="left", padx=4)
+        self.count_lbl = ctk.CTkLabel(action_row, text="", font=F(12, True), anchor="e")
+        self.count_lbl.pack(side="right", padx=10)
+
+        # ---------- الجدول ----------
+        table_frame = ctk.CTkFrame(self, fg_color="transparent")
+        table_frame.pack(fill="both", expand=True, padx=14, pady=6)
+
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Lab.Treeview",
+            background="#2B2B2B", fieldbackground="#2B2B2B", foreground="#E6E6E6",
+            rowheight=27, borderwidth=0,
+        )
+        style.configure(
+            "Lab.Treeview.Heading",
+            background="#1F4E78", foreground="#FFFFFF", relief="flat",
+            font=("Tahoma", 10, "bold"),
+        )
+        style.map("Lab.Treeview", background=[("selected", "#1E6F50")])
+
+        columns = ("id", "name", "national_id", "invoice", "patient_no", "lab_no",
+                   "lab_manager", "created", "operator", "tests")
+        headers = {
+            "id": "#",
+            "name": T("اسم المريض"),
+            "national_id": T("الرقم القومي"),
+            "invoice": T("رقم الفاتورة"),
+            "patient_no": T("رقم المريض"),
+            "lab_no": T("رقم المعمل"),
+            "lab_manager": T("مدير المعمل"),
+            "created": T("تاريخ الحفظ"),
+            "operator": T("الحساب"),
+            "tests": T("عدد التحاليل"),
+        }
+        widths = {
+            "id": 50, "name": 190, "national_id": 130, "invoice": 110, "patient_no": 100,
+            "lab_no": 100, "lab_manager": 130, "created": 135, "operator": 130, "tests": 90,
+        }
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings",
+                                 style="Lab.Treeview", selectmode="extended")
+        for col in columns:
+            self.tree.heading(col, text=headers[col], anchor="center")
+            self.tree.column(col, width=widths[col], anchor="w" if col == "name" else "center")
+
+        table_frame.grid_rowconfigure(0, weight=1)
+        table_frame.grid_columnconfigure(0, weight=1)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+
+        vsb = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb = ttk.Scrollbar(table_frame, orient="horizontal", command=self.tree.xview)
+        hsb.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.tree.bind("<Double-1>", lambda _e: self.open_selected())
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._update_selection_buttons())
+
+        # ---------- الأزرار السفلية ----------
+        bottom = ctk.CTkFrame(self, fg_color="transparent")
+        bottom.pack(fill="x", padx=14, pady=(4, 12))
+
+        ctk.CTkButton(bottom, text=T("إغلاق"), width=90, fg_color="#5A6268",
+                      hover_color="#43494F", font=F(12), command=self.on_close).pack(side="right", padx=5)
+        ctk.CTkButton(bottom, text=T("عرض التقرير"), width=120, fg_color="#1E6F50",
+                      hover_color="#15523B", font=F(12, True),
+                      command=self.open_selected).pack(side="right", padx=5)
+
+    # ---------- البحث ----------
+    def _set_today(self):
+        today = datetime.now().strftime("%d/%m/%Y")
+        self.date_from_var.set(today)
+        self.date_to_var.set(today)
+        self.refresh()
+
+    def _set_this_month(self):
+        now = datetime.now()
+        self.date_from_var.set(now.replace(day=1).strftime("%d/%m/%Y"))
+        self.date_to_var.set(now.strftime("%d/%m/%Y"))
+        self.refresh()
+
+    def _set_all_dates(self):
+        self.date_from_var.set("")
+        self.date_to_var.set("")
+        self.refresh()
+
+    def _reset_search(self):
+        self.query_var.set("")
+        self.date_from_var.set("")
+        self.date_to_var.set("")
+        self.order_var.set(list(ORDER_OPTIONS.keys())[0])
+        self.refresh()
+
+    def refresh(self):
+        date_from = normalize_date_input(self.date_from_var.get())
+        date_to = normalize_date_input(self.date_to_var.get())
+        for raw, norm in ((self.date_from_var.get(), date_from), (self.date_to_var.get(), date_to)):
+            if raw.strip() and not norm:
+                messagebox.showwarning(T("تنبيه"), T("صيغة التاريخ يجب أن تكون DD/MM/YYYY"), parent=self)
+                return
+        try:
+            records = self.db.search(
+                query=self.query_var.get(), date_from=date_from, date_to=date_to,
+                order=ORDER_OPTIONS.get(self.order_var.get(), "name"),
+            )
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل النتائج:\n{exc}"), parent=self)
+            return
+
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self._records.clear()
+        for rec in records:
+            iid = str(rec["id"])
+            self._records[iid] = rec
+            self.tree.insert("", "end", iid=iid, values=(
+                rec["id"],
+                rec["patient_name"] or "-",
+                rec["national_id"] or "-",
+                rec["invoice_no"] or "-",
+                rec["patient_no"] or "-",
+                rec["lab_no"] or "-",
+                rec["lab_manager"] or "-",
+                display_datetime(rec["created_at"]),
+                rec["operator_name"] or "-",
+                rec["tests_count"],
+            ))
+        self.count_lbl.configure(text=T(f"عدد السجلات: {len(records)}"))
+        self._update_selection_buttons()
+
+    # ---------- الإجراءات ----------
+    def _update_selection_buttons(self):
+        count = len(self.tree.selection())
+        self.delete_btn.configure(text=T(f"حذف المحدد ({count})"))
+        self.print_btn.configure(text=T(f"طباعة المحدد ({count})"))
+
+    def select_all(self):
+        children = self.tree.get_children()
+        if children:
+            self.tree.selection_set(children)
+        self._update_selection_buttons()
+
+    def _selected_ids(self):
+        return [int(iid) for iid in self.tree.selection() if str(iid).isdigit()]
+
+    def _selected_records(self):
+        ids = self._selected_ids()
+        if not ids:
+            messagebox.showinfo(T("تنبيه"), T("اختر سجلًا واحدًا على الأقل من القائمة أولاً."), parent=self)
+            return []
+        records = []
+        for report_id in ids:
+            rec = self.db.get_report(report_id)
+            if rec:
+                records.append(rec)
+        if not records:
+            messagebox.showwarning(T("تنبيه"), T("السجلات المحددة لا تحتوي على نتائج."), parent=self)
+        return records
+
+    def _print_type_key(self) -> str:
+        return PRINT_TYPE_LABELS.get(self.print_type_var.get(), "result_invoice")
+
+    def open_selected(self, print_now: bool = False):
+        records = self._selected_records()
+        if not records:
+            return
+        print_type = self._print_type_key()
+
+        old = self.parent._preview_win
+        try:
+            if old is not None and old.winfo_exists():
+                old.on_close()
+        except Exception:
+            pass
+        self.parent._preview_win = None
+
+        path = self.parent._ensure_db_preview_path()
+        try:
+            build_reports_pdf(path, records, print_type, self.parent.current_template_name)
+            win = PDFPreviewWindow(self.parent, path, self.parent.log)
+            self.parent._preview_win = win
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة السجلات:\n{exc}"), parent=self)
+            return
+
+        if print_now:
+            win.after(300, win.open_print_dialog)
+            operator = self.parent._collect_patient_data().get("operator_name", "")
+            self.db.log_print(
+                [(rec["id"], rec["patient"].get("patient_name", "")) for rec in records],
+                operator=operator,
+                print_type=print_type,
+            )
+            self.parent.log(
+                f"تمت طباعة {len(records)} سجل (نوع الطباعة: {self.print_type_var.get()})."
+            )
+        else:
+            self.parent.log(f"تم فتح معاينة {len(records)} سجل (نوع الطباعة: {self.print_type_var.get()}).")
+
+    def delete_selected(self):
+        ids = self._selected_ids()
+        if not ids:
+            messagebox.showinfo(T("تنبيه"), T("اختر سجلًا واحدًا على الأقل من القائمة أولاً."), parent=self)
+            return
+        names = []
+        for report_id in ids:
+            rec = self._records.get(str(report_id), {})
+            names.append(rec.get("patient_name") or rec.get("patient_no") or f"#{report_id}")
+        if not messagebox.askyesno(
+            T("تأكيد الحذف"),
+            T(f"هل تريد حذف {len(ids)} سجل؟\n({', '.join(names)})\nلا يمكن التراجع عن هذه العملية."),
+            parent=self,
+        ):
+            return
+        deleted = 0
+        for report_id in ids:
+            try:
+                self.db.delete_report(report_id)
+                deleted += 1
+            except Exception as exc:
+                messagebox.showerror(T("خطأ"), T(f"تعذر حذف السجل رقم {report_id}:\n{exc}"), parent=self)
+                break
+        self.parent.log(f"تم حذف {deleted} سجل من سجل النتائج.")
+        self.refresh()
+
+    def open_print_log(self):
+        try:
+            if self._print_log_win is not None and self._print_log_win.winfo_exists():
+                self._print_log_win.refresh()
+                self._print_log_win.lift()
+                return
+        except Exception:
+            pass
+        self._print_log_win = PrintLogWindow(self, self.db)
+
+    def on_close(self):
+        try:
+            if self._print_log_win is not None and self._print_log_win.winfo_exists():
+                self._print_log_win.destroy()
+        except Exception:
+            pass
+        try:
+            if self.parent._log_win is self:
+                self.parent._log_win = None
+        except Exception:
+            pass
+        self.destroy()
+
+
+# ============================================================
 # التطبيق الرئيسي
 # ============================================================
 class CBCApp(ctk.CTk):
@@ -1481,14 +2349,25 @@ class CBCApp(ctk.CTk):
         self._auto_minimized: list = []
         self._temp_pdf_path = None
 
+        # قاعدة بيانات سجل النتائج (المكتبة في ملف مستقل: lab_database.py)
+        self.db = LabDatabase(os.path.join(BASE_DIR, "lab_results.db"))
+        self.current_user = None      # الحساب المسجل الدخول (اسم التوثيق)
+        self._login_win = None        # نافذة تسجيل الدخول
+        self._log_win = None          # نافذة سجل النتائج
+        self._db_preview_path = None  # ملف PDF مؤقت لمعاينة سجل محفوظ
+
         # حالة شريط التقدم
         self._extracting = False
         self._pb_value = 0.0
         self._pb_cap = 0.0
         self._pb_stage = ""
 
+        # مدخلات رقمية: النتيجة/السعر بحد منزلتين. المدى المرجعي يقبل أي نص بدون تحقق
+        self._num_entry_vcmd = (self.register(lambda p: is_numeric_entry(p, False)), "%P")
+
         self._build_ui()
         self.load_template(self.current_template_name)
+        self._refresh_user_indicator()
 
         if not register_pdf_fonts():
             self.log("تحذير: لم يتم العثور على خط عربي لملف PDF. ضع خطًا في مجلد fonts باسم Regular.ttf وBold.ttf.")
@@ -1529,9 +2408,24 @@ class CBCApp(ctk.CTk):
 
     # ---------- بناء الواجهة ----------
     def _build_ui(self):
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=20, pady=(12, 6))
+
         ctk.CTkLabel(
-            self, text=T("نظام استخراج التحاليل بالقوالب واستعراض وطباعة PDF"), font=F(20, True)
-        ).pack(pady=(12, 6))
+            header, text=T("نظام استخراج التحاليل بالقوالب واستعراض وطباعة PDF"), font=F(20, True)
+        ).pack(side="left", expand=True)
+
+        self.login_btn = ctk.CTkButton(
+            header, text=T("تسجيل الدخول"), width=120, height=34, font=F(12, True),
+            fg_color="#1F4E78", hover_color="#153754", command=self.open_login,
+        )
+        self.login_btn.pack(side="right", padx=(6, 0))
+        self.logout_btn = ctk.CTkButton(
+            header, text=T("خروج"), width=70, height=34, font=F(12),
+            fg_color="#5A6268", hover_color="#43494F", command=self.logout,
+        )
+        self.user_label = ctk.CTkLabel(header, text=T("غير مسجل"), font=F(12, True), anchor="e")
+        self.user_label.pack(side="right", padx=(6, 6))
 
         # الصورة
         img_frame = ctk.CTkFrame(self)
@@ -1579,10 +2473,16 @@ class CBCApp(ctk.CTk):
         self.location_entry.grid(row=2, column=0, padx=8, pady=6)
         self.doctor_entry = ctk.CTkEntry(patient_frame, placeholder_text=T("الطبيب المحوِّل"), width=150, font=F(12))
         self.doctor_entry.grid(row=2, column=1, padx=8, pady=6)
-        self.sampling_entry = ctk.CTkEntry(patient_frame, placeholder_text="Sampling Date", width=150, font=F(12))
-        self.sampling_entry.grid(row=2, column=2, padx=8, pady=6)
-        self.verify_entry = ctk.CTkEntry(patient_frame, placeholder_text="Verification Date", width=208, font=F(12))
-        self.verify_entry.grid(row=2, column=3, columnspan=2, padx=8, pady=6)
+
+        # الرقم القومي بدل تواريخ السحب/الاعتماد، ومدير المعمل بدل رقم الفاتورة
+        self.national_id_entry = ctk.CTkEntry(
+            patient_frame, placeholder_text=T("الرقم القومي"), width=150, font=F(12)
+        )
+        self.national_id_entry.grid(row=2, column=2, padx=8, pady=6)
+        self.lab_manager_entry = ctk.CTkEntry(
+            patient_frame, placeholder_text=T("اسم مدير المعمل"), width=208, font=F(12)
+        )
+        self.lab_manager_entry.grid(row=2, column=3, columnspan=2, padx=8, pady=6)
 
         # القوالب
         tpl_frame = ctk.CTkFrame(self)
@@ -1633,46 +2533,66 @@ class CBCApp(ctk.CTk):
         self.new_test_entry.bind("<Return>", lambda _e: self.on_add_test_clicked())
 
         self.new_ref_entry = ctk.CTkEntry(
-            add_test_frame, width=170, font=F(12), placeholder_text="Ref. Range (12.0 - 15.5)"
+            add_test_frame, width=170, font=F(12), placeholder_text="12.0 - 15.5"
         )
         self.new_ref_entry.grid(row=0, column=2, padx=4, pady=8)
+        self.new_ref_entry.bind("<FocusOut>", lambda _e: self._normalize_ref_entry(self.new_ref_entry), add="+")
+        self.new_ref_entry.bind("<Return>", lambda _e: self._normalize_ref_entry(self.new_ref_entry), add="+")
 
-        self.new_unit_entry = ctk.CTkEntry(add_test_frame, width=130, font=F(12), placeholder_text="Unit (g/dL)")
+        self.new_unit_entry = ctk.CTkEntry(add_test_frame, width=120, font=F(12), placeholder_text="Unit (g/dL)")
         self.new_unit_entry.grid(row=0, column=3, padx=4, pady=8)
 
+        self.new_price_entry = ctk.CTkEntry(
+            add_test_frame, width=110, font=F(12), placeholder_text="0.00",
+            validate="key", validatecommand=self._num_entry_vcmd,
+        )
+        self.new_price_entry.grid(row=0, column=4, padx=4, pady=8)
+
         ctk.CTkButton(add_test_frame, text=T("+ إضافة"), width=95, font=F(12), command=self.on_add_test_clicked).grid(
-            row=0, column=4, padx=8, pady=8
+            row=0, column=5, padx=8, pady=8
         )
 
         # قائمة التحاليل
         self.tests_scroll = ctk.CTkScrollableFrame(
             self,
             height=170,
-            label_text=T("التحاليل | النتيجة (تُطبع فقط إذا كانت لها قيمة) | Ref. Range | الوحدة | الترتيب"),
+            label_text=T("التحاليل | النتيجة (تُطبع فقط إذا كانت لها قيمة) | Ref. Range | الوحدة | السعر | الترتيب"),
             label_font=F(12, True),
         )
         self.tests_scroll.pack(fill="x", padx=20, pady=5)
 
-        # الأزرار الرئيسية
+        # الأزرار الرئيسية: خمسة أزرار متساوية تتوزع على كامل العرض
         actions_frame = ctk.CTkFrame(self, fg_color="transparent")
         actions_frame.pack(fill="x", padx=20, pady=6)
+        for col in range(5):
+            actions_frame.grid_columnconfigure(col, weight=1, uniform="actions")
 
         self.extract_btn = ctk.CTkButton(
             actions_frame, text=T("1. استخراج التحاليل المحددة"), height=38, font=F(13, True),
             command=self.start_extraction,
         )
-        self.extract_btn.pack(side="left", expand=True, padx=(0, 10))
+        self.extract_btn.grid(row=0, column=0, sticky="ew", padx=(0, 5))
 
         self.preview_btn = ctk.CTkButton(
             actions_frame, text=T("2. استعراض الملف"), height=38, fg_color="#1E6F50",
             hover_color="#15523B", font=F(13, True), command=self.preview_pdf,
         )
-        self.preview_btn.pack(side="left", expand=True, padx=(10, 0))
+        self.preview_btn.grid(row=0, column=1, sticky="ew", padx=5)
 
         ctk.CTkButton(
-            actions_frame, text=T("مسح النتائج"), height=38, width=120, fg_color="#8B2635",
+            actions_frame, text=T("حفظ النتائج"), height=38, fg_color="#1F4E78",
+            hover_color="#153754", font=F(13, True), command=self.save_results,
+        ).grid(row=0, column=2, sticky="ew", padx=5)
+
+        ctk.CTkButton(
+            actions_frame, text=T("سجل النتائج"), height=38, fg_color="#5A6268",
+            hover_color="#43494F", font=F(13, True), command=self.open_results_log,
+        ).grid(row=0, column=3, sticky="ew", padx=5)
+
+        ctk.CTkButton(
+            actions_frame, text=T("مسح النتائج"), height=38, fg_color="#8B2635",
             hover_color="#641B26", font=F(13, True), command=self.clear_all_results,
-        ).pack(side="left", padx=(10, 0))
+        ).grid(row=0, column=4, sticky="ew", padx=(5, 0))
 
         # شريط تقدم مصغّر + أزرار نسخ في صف واحد
         bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -1720,8 +2640,9 @@ class CBCApp(ctk.CTk):
             key = canon(it["name_entry"].get())
             if not key:
                 continue
-            val = it["result_entry"].get().strip()
-            if val:
+            val = limit_decimals(it["result_entry"].get().strip())
+            # القيم الصفرية أو غير الرقمية لا تُحفظ ولا تُعرض
+            if val and to_number(val) is not None and not is_zero_value(val):
                 self.result_cache[key] = val
             else:
                 self.result_cache.pop(key, None)
@@ -1731,14 +2652,16 @@ class CBCApp(ctk.CTk):
         for cand in build_candidate_names(name):
             key = canon(cand)
             if key in self.result_cache:
-                return self.result_cache[key]
+                cached = self.result_cache[key]
+                if not is_zero_value(cached):
+                    return cached
 
         main = canon(name)
         if main and self.last_boxes and main not in self.ocr_tried:
             self.ocr_tried.add(main)
             val, _starred, _raw = extract_value(name, self.last_boxes, self.last_text)
-            val = format_value(fix_decimal(val, ref, name), name) if val else ""
-            if val:
+            val = limit_decimals(format_value(fix_decimal(val, ref, name), name)) if val else ""
+            if val and to_number(val) is not None and not is_zero_value(val):
                 self.result_cache[main] = val
                 return val
         return ""
@@ -1779,8 +2702,8 @@ class CBCApp(ctk.CTk):
             self.sex_entry,
             self.location_entry,
             self.doctor_entry,
-            self.sampling_entry,
-            self.verify_entry,
+            self.national_id_entry,
+            self.lab_manager_entry,
         ):
             entry.delete(0, "end")
         if self.current_sex != "F":
@@ -1821,7 +2744,8 @@ class CBCApp(ctk.CTk):
         txt = item["ref_m"] if (self.current_sex == "M" and item["ref_m"].strip()) else item["ref_f"]
         item["ref_entry"].delete(0, "end")
         if txt:
-            item["ref_entry"].insert(0, txt)
+            # السماح بعرض القيم النصية القديمة (مثل Up to 50) دون كسر التحقق الرقمي للكتابة الجديدة
+            self._insert_entry_text(item["ref_entry"], txt, bypass_validation=True)
 
     def _set_sex(self, sex: str, write_entry: bool = True):
         """تبديل الجنس: تتغير قيم الرفرنس فقط، أما النتائج والأسماء والوحدات فلا تتغير."""
@@ -1882,6 +2806,7 @@ class CBCApp(ctk.CTk):
                 unit_val=cfg.get("unit", ""),
                 result_val=self._lookup_result(name, shown_ref),
                 ref_male=ref_m,
+                price_val=cfg.get("price", ""),
             )
 
         self._render_all_rows_in_order()
@@ -1932,10 +2857,11 @@ class CBCApp(ctk.CTk):
             self._commit_ref(it)
             name = it["name_entry"].get().strip()
             if name:
-                entry = {"name": name, "ref": it["ref_f"].strip()}
+                entry = {"name": name, "ref": limit_ref_decimals(it["ref_f"].strip())}
                 if it["ref_m"].strip():
-                    entry["ref_male"] = it["ref_m"].strip()
+                    entry["ref_male"] = limit_ref_decimals(it["ref_m"].strip())
                 entry["unit"] = it["unit_entry"].get().strip()
+                entry["price"] = limit_decimals(it["price_entry"].get().strip())
                 items.append(entry)
         return items
 
@@ -1952,29 +2878,84 @@ class CBCApp(ctk.CTk):
             messagebox.showerror(T("خطأ"), T(f"تعذر حفظ الإعدادات:\n{exc}"))
 
     # ---------- صفوف التحاليل ----------
+    @staticmethod
+    def _clear_zero_result(entry):
+        """مسح النتيجة فورًا إذا كانت صفرًا (لا تُعرض ولا تُحفظ ولا تُطبع)."""
+        if is_zero_value(entry.get().strip()):
+            entry.delete(0, "end")
+
+    @staticmethod
+    def _normalize_ref_entry(entry):
+        """ضبط خانة المدى المرجعي عند مغادرتها أو الضغط على Enter."""
+        current = entry.get().strip()
+        normalized = normalize_ref(current)
+        if normalized != current:
+            CBCApp._insert_entry_text(entry, normalized, bypass_validation=True)
+
+    @staticmethod
+    def _insert_entry_text(entry, text: str, bypass_validation: bool = False):
+        """إدخال نص في الحقل، مع إمكانية تجاوز التحقق للقيم القديمة غير الرقمية."""
+        text = str(text or "")
+        if not bypass_validation:
+            if text:
+                entry.insert(0, text)
+            return
+        inner = getattr(entry, "_entry", None)
+        if inner is None:
+            if text:
+                entry.insert(0, text)
+            return
+        old_validate = inner.cget("validate")
+        inner.configure(validate="none")
+        try:
+            entry.delete(0, "end")
+            if text:
+                entry.insert(0, text)
+        finally:
+            inner.configure(validate=old_validate)
+
     def _append_test_item(self, name: str, ref_val: str = "", unit_val: str = "", result_val: str = "",
-                          ref_male: str = ""):
+                          ref_male: str = "", price_val: str = ""):
         row_frame = ctk.CTkFrame(self.tests_scroll)
 
         name_entry = ctk.CTkEntry(row_frame, width=120, font=F(12), placeholder_text=T("التحليل"))
         name_entry.insert(0, name)
         name_entry.pack(side="left", padx=(8, 4))
 
-        res_entry = ctk.CTkEntry(row_frame, width=110, font=F(12), placeholder_text=T("النتيجة"))
-        if result_val:
-            res_entry.insert(0, result_val)
+        res_entry = ctk.CTkEntry(
+            row_frame, width=110, font=F(12), placeholder_text="0.00",
+            validate="key", validatecommand=self._num_entry_vcmd,
+        )
+        result_text = limit_decimals(result_val)
+        if result_text and to_number(result_text) is not None:
+            res_entry.insert(0, result_text)
         res_entry.pack(side="left", padx=4)
+        res_entry.bind("<FocusOut>", lambda _e, e=res_entry: self._clear_zero_result(e), add="+")
 
-        ref_entry = ctk.CTkEntry(row_frame, width=155, font=F(12), placeholder_text="Ref. Range")
+        ref_entry = ctk.CTkEntry(
+            row_frame, width=155, font=F(12), placeholder_text="12.0 - 15.5"
+        )
         shown_ref = ref_male if (self.current_sex == "M" and ref_male.strip()) else ref_val
         if shown_ref:
-            ref_entry.insert(0, shown_ref)
+            # خانة الرفرنس تقبل أي نص (رقمي أو وصفي) دون تحقق
+            self._insert_entry_text(ref_entry, limit_ref_decimals(shown_ref), bypass_validation=True)
         ref_entry.pack(side="left", padx=4)
+        ref_entry.bind("<FocusOut>", lambda _e, e=ref_entry: self._normalize_ref_entry(e), add="+")
+        ref_entry.bind("<Return>", lambda _e, e=ref_entry: self._normalize_ref_entry(e), add="+")
 
-        unit_entry = ctk.CTkEntry(row_frame, width=115, font=F(12), placeholder_text="Unit")
+        unit_entry = ctk.CTkEntry(row_frame, width=100, font=F(12), placeholder_text="Unit")
         if unit_val:
             unit_entry.insert(0, unit_val)
         unit_entry.pack(side="left", padx=4)
+
+        price_entry = ctk.CTkEntry(
+            row_frame, width=90, font=F(12), placeholder_text="0.00",
+            validate="key", validatecommand=self._num_entry_vcmd,
+        )
+        price_text = limit_decimals(price_val)
+        if price_text and to_number(price_text) is not None:
+            price_entry.insert(0, price_text)
+        price_entry.pack(side="left", padx=4)
 
         item = {
             "frame": row_frame,
@@ -1984,6 +2965,7 @@ class CBCApp(ctk.CTk):
             "ref_f": ref_val or "",      # رفرنس الأنثى / الأساسي
             "ref_m": ref_male or "",     # رفرنس الذكر (فارغ = نفس الأنثى)
             "unit_entry": unit_entry,
+            "price_entry": price_entry,
         }
 
         name_entry.bind("<FocusOut>", lambda _e, it=item: self._autofill_row(it), add="+")
@@ -2008,17 +2990,20 @@ class CBCApp(ctk.CTk):
         raw_names = self.new_test_entry.get().strip()
         if not raw_names:
             return
-        ref_val = self.new_ref_entry.get().strip()
+        ref_val = limit_ref_decimals(self.new_ref_entry.get().strip())
         unit_val = self.new_unit_entry.get().strip()
+        price_val = limit_decimals(self.new_price_entry.get().strip())
 
         for part in [p.strip() for p in re.split(r"[,،\n]+", raw_names) if p.strip()]:
             self._append_test_item(name=part, ref_val=ref_val, unit_val=unit_val,
-                                   result_val=self._lookup_result(part, ref_val))
+                                   result_val=self._lookup_result(part, ref_val),
+                                   price_val=price_val)
 
         self._render_all_rows_in_order()
         self.new_test_entry.delete(0, "end")
         self.new_ref_entry.delete(0, "end")
         self.new_unit_entry.delete(0, "end")
+        self.new_price_entry.delete(0, "end")
 
     def move_item_up(self, item: dict):
         idx = self.test_items.index(item)
@@ -2171,8 +3156,13 @@ class CBCApp(ctk.CTk):
                 val = results[t_name]
                 res_entry = it["result_entry"]
                 res_entry.delete(0, "end")
-                val = fix_decimal(val, it["ref_entry"].get().strip(), t_name)
-                res_entry.insert(0, format_value(val, t_name) if val else "")
+                val = fix_decimal(val, it["ref_entry"].get().strip(), t_name) if val else ""
+                shown = limit_decimals(format_value(val, t_name)) if val else ""
+                # النتيجة الصفرية أو غير الرقمية تُتجاهل ولا تُعرض
+                if shown and (to_number(shown) is None or is_zero_value(shown)):
+                    shown = ""
+                if shown:
+                    res_entry.insert(0, shown)
 
         self._stash_results()
 
@@ -2197,7 +3187,10 @@ class CBCApp(ctk.CTk):
         self.log(raw_text)
         self.extract_btn.configure(state="normal", text=T("1. استخراج التحاليل المحددة"))
 
-        found = sum(1 for v in results.values() if v)
+        found = sum(
+            1 for v in results.values()
+            if v and to_number(v) is not None and not is_zero_value(v)
+        )
         msg = f"تم استخراج {found} من {len(results)} تحاليل."
         if starred:
             msg += f"\nبدون قيمة (*** / NA / فارغة): {len(starred)}"
@@ -2215,19 +3208,10 @@ class CBCApp(ctk.CTk):
             messagebox.showwarning(T("تنبيه"), T("لا توجد تحاليل لعرضها في التقرير."))
             return
 
-        patient_data = {
-            "patient_name": self.patient_name_entry.get().strip(),
-            "patient_no": self.patient_no_entry.get().strip(),
-            "lab_no": self.lab_no_entry.get().strip(),
-            "age": self.age_entry.get().strip(),
-            "sex": self.sex_entry.get().strip(),
-            "location": self.location_entry.get().strip(),
-            "doctor": self.doctor_entry.get().strip(),
-            "sampling_date": self.sampling_entry.get().strip(),
-            "verification_date": self.verify_entry.get().strip(),
-        }
+        patient_data = self._collect_patient_data()
 
         rows, skipped_empty = [], []
+        skipped_zero = []
         for it in self.test_items:
             t_name = it["name_entry"].get().strip()
             if not t_name:
@@ -2237,10 +3221,21 @@ class CBCApp(ctk.CTk):
                 skipped_empty.append(t_name)
                 continue
 
-            formatted = format_value(raw_res, t_name, keep=True)
+            formatted = limit_decimals(format_value(raw_res, t_name, keep=True))
+            # النتيجة الصفرية أو غير الرقمية تُتجاهل ولا تُعرض ولا تُطبع
+            if not formatted or to_number(formatted) is None or is_zero_value(formatted):
+                it["result_entry"].delete(0, "end")
+                skipped_zero.append(t_name)
+                continue
+
             it["result_entry"].delete(0, "end")
             it["result_entry"].insert(0, formatted)
-            rows.append((t_name, formatted, it["ref_entry"].get().strip(), it["unit_entry"].get().strip()))
+            rows.append((
+                t_name, formatted,
+                limit_ref_decimals(it["ref_entry"].get().strip()),
+                it["unit_entry"].get().strip(),
+                limit_decimals(it["price_entry"].get().strip()),
+            ))
 
         if not rows:
             messagebox.showwarning(
@@ -2251,6 +3246,8 @@ class CBCApp(ctk.CTk):
 
         if skipped_empty:
             self.log(f"تم استبعاد التحاليل التي ليس لها نتيجة: {', '.join(skipped_empty)}")
+        if skipped_zero:
+            self.log(f"تم تجاهل نتائج صفرية أو غير رقمية: {', '.join(skipped_zero)}")
 
         if not self._temp_pdf_path:
             tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
@@ -2266,12 +3263,207 @@ class CBCApp(ctk.CTk):
         self._preview_win = None
 
         try:
-            generate_cbc_pdf(self._temp_pdf_path, patient_data, self.current_template_name, rows)
+            generate_cbc_pdf(self._temp_pdf_path, patient_data, self.current_template_name,
+                             [tuple(r[:4]) for r in rows])
             self.log(f"تم تجهيز التقرير ({len(rows)} تحاليل ذات نتائج) وفتح نافذة الاستعراض.")
             self._preview_win = PDFPreviewWindow(self, self._temp_pdf_path, self.log)
         except Exception as exc:
             self.log(f"فشل تجهيز معاينة PDF: {exc}")
             messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة PDF:\n{exc}"))
+
+    # ---------- قاعدة البيانات: الحفظ والسجل ----------
+    @staticmethod
+    def _generate_invoice_no() -> str:
+        """رقم فاتورة تلقائي مخفي عن الواجهة، يظهر عند طباعة الفاتورة فقط."""
+        now = datetime.now()
+        return f"INV-{now:%Y%m%d}-{now:%H%M%S}{now.microsecond // 1000:03d}"
+
+    def _collect_patient_data(self) -> dict:
+        """بيانات المريض الحالية في شكل قاموس (يُستخدم في الـ PDF والقاعدة)."""
+        user = self.current_user or {}
+        return {
+            "patient_name": self.patient_name_entry.get().strip(),
+            "patient_no": self.patient_no_entry.get().strip(),
+            "lab_no": self.lab_no_entry.get().strip(),
+            "national_id": self.national_id_entry.get().strip(),
+            "age": self.age_entry.get().strip(),
+            "sex": self.sex_entry.get().strip(),
+            "location": self.location_entry.get().strip(),
+            "doctor": self.doctor_entry.get().strip(),
+            "lab_manager": self.lab_manager_entry.get().strip(),
+            "operator_name": user.get("username", ""),
+            "operator_info": user.get("display_name", ""),
+        }
+
+    # ---------- تسجيل الدخول والتوثيق ----------
+    def open_login(self):
+        try:
+            if self._login_win is not None and self._login_win.winfo_exists():
+                self._login_win.deiconify()
+                self._login_win.lift()
+                return
+        except Exception:
+            pass
+        self._login_win = LoginWindow(self, self.db)
+
+    def apply_login(self, user):
+        """تطبيق الحساب المسجل الدخول واستخدامه كاسم توثيق لكل عملية."""
+        self.current_user = user
+        self._refresh_user_indicator()
+        if user:
+            label = user.get("display_name") or user.get("username")
+            self.log(f"تم تسجيل الدخول: {label} ({user.get('username')}).")
+        else:
+            self.log("تم تسجيل الخروج.")
+        if self._log_win_alive():
+            self._log_win.refresh()
+
+    def _refresh_user_indicator(self):
+        user = self.current_user
+        if user:
+            label = user.get("display_name") or user.get("username")
+            self.user_label.configure(text=T(f"الحساب: {label}"))
+            self.login_btn.configure(text=T("حسابي"))
+            self.logout_btn.pack(side="right", padx=(6, 0))
+        else:
+            self.user_label.configure(text=T("غير مسجل"))
+            self.login_btn.configure(text=T("تسجيل الدخول"))
+            try:
+                self.logout_btn.pack_forget()
+            except Exception:
+                pass
+
+    def logout(self):
+        if not self.current_user:
+            return
+        if not messagebox.askyesno(
+            T("تسجيل الخروج"),
+            T("هل تريد تسجيل الخروج من الحساب الحالي؟"),
+        ):
+            return
+        self.apply_login(None)
+
+    def save_results(self):
+        """حفظ بيانات المريض والنتائج الحالية في قاعدة بيانات SQLite."""
+        if not self.current_user:
+            if messagebox.askyesno(
+                T("تسجيل الدخول"),
+                T("يجب تسجيل الدخول أولاً لحفظ النتائج وتوثيق الحساب.\nهل تريد فتح نافذة تسجيل الدخول الآن؟"),
+            ):
+                self.open_login()
+            return
+
+        if not self.test_items:
+            messagebox.showwarning(T("تنبيه"), T("لا توجد تحاليل لحفظها."))
+            return
+
+        patient = self._collect_patient_data()
+        patient["invoice_no"] = self._generate_invoice_no()
+        has_identity = bool(patient["patient_name"] or patient["patient_no"] or patient["lab_no"])
+        if not has_identity:
+            if not messagebox.askyesno(
+                T("حفظ بدون بيانات"),
+                T("لم تُدخل اسم المريض أو رقمه أو رقم المعمل. هل تريد الحفظ على أي حال؟"),
+            ):
+                return
+
+        rows = []
+        ignored = []
+        for it in self.test_items:
+            t_name = it["name_entry"].get().strip()
+            raw_res = it["result_entry"].get().strip()
+            if not t_name or not raw_res:
+                continue
+            formatted = limit_decimals(format_value(raw_res, t_name, keep=True))
+            # النتيجة الصفرية أو غير الرقمية لا تُحفظ ولا تُطبع
+            if not formatted or to_number(formatted) is None or is_zero_value(formatted):
+                ignored.append(t_name)
+                continue
+            rows.append((
+                t_name, formatted,
+                limit_ref_decimals(it["ref_entry"].get().strip()),
+                it["unit_entry"].get().strip(),
+                limit_decimals(it["price_entry"].get().strip()),
+            ))
+
+        if ignored:
+            self.log(f"تم تجاهل نتائج صفرية أو غير رقمية: {', '.join(ignored)}")
+
+        if not rows:
+            messagebox.showwarning(T("لا توجد نتائج"), T("لا يوجد أي تحليل له قيمة لحفظها."))
+            return
+
+        try:
+            report_id = self.db.save_report(patient, rows, self.current_template_name)
+        except Exception as exc:
+            self.log(f"فشل حفظ النتائج في قاعدة البيانات: {exc}")
+            messagebox.showerror(T("خطأ"), T(f"تعذر حفظ النتائج:\n{exc}"))
+            return
+
+        label = patient["patient_name"] or patient["patient_no"] or patient["lab_no"] or f"#{report_id}"
+        operator = patient["operator_name"] or "-"
+        self.log(f"تم حفظ النتائج في قاعدة البيانات (سجل رقم {report_id} - {label} - {len(rows)} تحليل - الحساب: {operator}).")
+        if self._log_win_alive():
+            self._log_win.refresh()
+        messagebox.showinfo(
+            T("تم الحفظ"),
+            T(f"تم حفظ النتائج بنجاح.\nرقم السجل: {report_id}\nعدد التحاليل: {len(rows)}\nالحساب: {operator}"),
+        )
+
+    def _log_win_alive(self) -> bool:
+        try:
+            return self._log_win is not None and bool(self._log_win.winfo_exists())
+        except Exception:
+            return False
+
+    def open_results_log(self):
+        """فتح نافذة سجل النتائج المحفوظة في قاعدة البيانات."""
+        if self._log_win_alive():
+            self._log_win.deiconify()
+            self._log_win.lift()
+            self._log_win.refresh()
+            return
+        self._log_win = ResultsLogWindow(self, self.db)
+
+    def _ensure_db_preview_path(self) -> str:
+        if not self._db_preview_path:
+            tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+            self._db_preview_path = tmp.name
+            tmp.close()
+        return self._db_preview_path
+
+    def open_saved_report(self, report_id: int, print_now: bool = False):
+        """توليد تقرير PDF لسجل محفوظ وفتحه في نافذة المعاينة (مع خيار الطباعة)."""
+        try:
+            record = self.db.get_report(report_id)
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر قراءة السجل:\n{exc}"))
+            return
+        if not record or not record["rows"]:
+            messagebox.showwarning(T("تنبيه"), T("هذا السجل لا يحتوي على نتائج لعرضها."))
+            return
+
+        old = self._preview_win
+        try:
+            if old is not None and old.winfo_exists():
+                old.on_close()  # يغلق ملف PDF المفتوح قبل إعادة كتابته
+        except Exception:
+            pass
+        self._preview_win = None
+
+        path = self._ensure_db_preview_path()
+        try:
+            template = record["template"] or self.current_template_name
+            result_rows = [tuple(row)[:4] for row in record["rows"]]
+            generate_cbc_pdf(path, record["patient"], template, result_rows)
+            win = PDFPreviewWindow(self, path, self.log)
+            self._preview_win = win
+            if print_now:
+                win.after(300, win.open_print_dialog)
+            self.log(f"تم فتح السجل المحفوظ رقم {report_id} ({record['created_at']}).")
+        except Exception as exc:
+            self.log(f"فشل فتح السجل المحفوظ: {exc}")
+            messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة السجل:\n{exc}"))
 
     def _on_app_close(self):
         self._autosave_current_template()
@@ -2285,6 +3477,15 @@ class CBCApp(ctk.CTk):
                 os.remove(self._temp_pdf_path)
             except Exception:
                 pass
+        if self._db_preview_path and os.path.exists(self._db_preview_path):
+            try:
+                os.remove(self._db_preview_path)
+            except Exception:
+                pass
+        try:
+            self.db.close()
+        except Exception:
+            pass
         self.destroy()
 
 

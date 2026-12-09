@@ -3,7 +3,10 @@ build/
 dist/
 img/
 test/
+HANDOFF/
 easyocr_models/
 __pycache__/
 *.pyc
 *.pdf
+*.db
+LabReport-Portable.zip
