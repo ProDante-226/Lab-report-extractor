@@ -27,8 +27,9 @@ DATETIME_FMT = "%Y-%m-%d %H:%M:%S"
 # وضع القاعدة المشتركة: تُحفظ البيانات كنص عادي داخل ملف SQLite ليُقرأ من أي جهاز/حساب دون قيود.
 # البادئة القديمة تبقى مقبولة عند القراءة فقط، حتى لا تُفقد سجلات قديمة أنشئت قبل هذا التغيير.
 ENC_PREFIX = "dpapi1:"
+# مفتاح/وصف التشفير القديم: لا تُغيَّر قيمة _ENC_ENTROPY حتى تبقى السجلات القديمة قابلة للفك.
 _ENC_ENTROPY = b"LabReport-OCR/patient-data/v1"
-_ENC_DESCRIPTION = "LabReport patient data"
+_ENC_DESCRIPTION = "LabSync patient data"
 
 
 class DataProtectionError(RuntimeError):
@@ -541,14 +542,23 @@ class LabDatabase:
                 sort_key = ((patient.get("patient_name") or "").casefold(), -int(row["id"]))
             elif order == "number":
                 sort_key = ((patient.get("patient_no") or "").casefold(), -int(row["id"]))
-            elif order == "oldest":
-                sort_key = (int(row["id"]),)
             else:
-                sort_key = (-int(row["id"]),)
+                # الأحدث/الأقدم: الترتيب حسب التاريخ والوقت الفعلي للحفظ
+                sort_key = ((row["created_at"] or ""), int(row["id"]))
             keyed.append((sort_key, data))
 
-        keyed.sort(key=lambda item: item[0])
+        keyed.sort(key=lambda item: item[0], reverse=(order == "newest"))
         return [data for _key, data in keyed]
+
+    def list_templates(self):
+        """أسماء القوالب الموجودة فعليًا في السجلات غير المحذوفة، مرتبة أبجديًا."""
+        conn = self.connect()
+        rows = conn.execute(
+            "SELECT DISTINCT template FROM reports "
+            "WHERE deleted_at = '' AND TRIM(template) <> '' "
+            "ORDER BY template COLLATE NOCASE ASC"
+        ).fetchall()
+        return [str(row[0]) for row in rows]
 
     def get_patient_history(self, patient_no: str):
         """كل سجلات رقم المريض نفسه (بلا تحديد تاريخ)، الأحدث أولًا."""

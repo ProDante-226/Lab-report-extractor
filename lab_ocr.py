@@ -75,9 +75,10 @@ SYNONYMS = {
     "AST": ["AST", "SGOT", "GOT", "ASAT"],
     "ALBUMIN": ["Albumin", "ALB"],
     "CREATININE": ["Creatinine", "CREA", "CREAT", "Creat", "Cr"],
-    "SODIUM": ["Sodium", "Na+", "Na"],
-    "POTASSIUM": ["Potassium", "K+", "K"],
+    "SODIUM": ["Sodium", "Na+", "Na", "Nat", "Nal"],
+    "POTASSIUM": ["Potassium", "K+", "K", "Kt", "Kl"],
     "URICACID": ["Uric Acid", "UA", "URIC"],
+    "CALCIUM": ["Calcium", "CA"],
     "BILIRUBINTOTAL": ["Bilirubin Total", "Total Bilirubin", "T.Bil", "TBIL", "T-Bil", "Bilirubin T"],
     "BILIRUBINDIRECT": ["Bilirubin Direct", "Direct Bilirubin", "D.Bil", "DBIL", "D-Bil", "Bilirubin D"],
     # --- السيولة ---
@@ -122,6 +123,10 @@ LOW_CONFIDENCE = 0.55  # أقل من هذه الثقة يُنبَّه المست
 ENABLE_DESKEW = False
 
 AUTO_INVERT_DARK = True          # قلب ألوان الصور التي نصها فاتح على خلفية داكنة (شاشات الأجهزة)
+PHOTO_MODE = True                # صور الكاميرا الكبيرة (> PHOTO_MIN_SIDE) تُنعَّم أفقيًا وتُصغَّر بالمتوسط (يذيب خطوط المويريه)
+PHOTO_MIN_SIDE = 3000
+PHOTO_STRONG = (2.2, 2300.0)     # (سيجما أفقية، الضلع الأطول المستهدف): المحاولات 1 و3
+PHOTO_LIGHT = (1.2, 4000.0)      # للمحاولات 2 و4 (تنويع بدل تكرار نفس المعالجة: دقة أعلى للنصوص الكبيرة)
 ENABLE_RECOVERY_PROFILE = True   # المحاولة الثانية تستخدم إعدادات كشف أكثر حساسية (False = نفس إعدادات الأصل)
 RECOVERY_READTEXT = {"text_threshold": 0.6, "low_text": 0.3, "width_ths": 0.4}
 MAX_PHRASE_TOKENS = 8            # أقصى عدد كلمات لاسم تحليل
@@ -183,8 +188,24 @@ def _is_light_text_on_dark(gray) -> bool:
         return False
 
 
+def _imread_any(image_path: str):
+    """قراءة الصورة حتى لو كان اسمها عربيًا (cv2.imread يفشل مع المسارات غير الإنجليزية على ويندوز)."""
+    if image_path.isascii():
+        try:
+            img = cv2.imread(image_path)
+            if img is not None:
+                return img
+        except Exception:
+            pass
+    try:
+        data = np.fromfile(image_path, dtype=np.uint8)
+        return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    except Exception:
+        return None
+
+
 def preprocess_image(image_path: str, rotate_code=None, upscale: bool = False, deskew=None):
-    img = cv2.imread(image_path)
+    img = _imread_any(image_path)
     if img is None:
         raise ValueError(f"تعذر قراءة الصورة من المسار: {image_path}")
     if rotate_code is not None:
@@ -201,11 +222,19 @@ def preprocess_image(image_path: str, rotate_code=None, upscale: bool = False, d
     if AUTO_INVERT_DARK and _is_light_text_on_dark(gray):
         gray = cv2.bitwise_not(gray)
 
-    # تكبير الصور الصغيرة لتحسين قراءة الأرقام (بحد أقصى 3000 بكسل للضلع الأطول)
     h, w = gray.shape[:2]
-    scale = min(2.0, 3000.0 / max(h, w)) if upscale else 1.0
-    if scale > 1.05:
-        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    if PHOTO_MODE and max(h, w) > PHOTO_MIN_SIDE:
+        # تصوير شاشة بالكاميرا: شبكة البكسلات تظهر كخطوط رأسية دقيقة (moiré) تُقرأ أرقامًا (1 و7) أو تكسر النقطة العشرية.
+        # تنعيم أفقي خفيف ثم تصغير بمتوسط المساحة يذيبها دون أن يضيّع الأرقام.
+        sigma, target = PHOTO_LIGHT if upscale else PHOTO_STRONG
+        gray = cv2.GaussianBlur(gray, (0, 0), sigmaX=sigma, sigmaY=0.8)
+        k = target / float(max(h, w))
+        gray = cv2.resize(gray, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    else:
+        # تكبير الصور الصغيرة لتحسين قراءة الأرقام (بحد أقصى 3000 بكسل للضلع الأطول)
+        scale = min(2.0, 3000.0 / max(h, w)) if upscale else 1.0
+        if scale > 1.05:
+            gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
 
     denoised = cv2.bilateralFilter(gray, 7, 50, 50)
     clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
@@ -226,7 +255,8 @@ def build_candidate_names(test_name: str) -> list[str]:
         bases.append(pre)
     for grp in re.findall(r"\(([^()]+)\)", clean):
         g = grp.strip()
-        if g and canon(g) not in _SKIP_GROUPS:
+        # نتجاهل المجموعات القصيرة جدًا مثل (Ca++) لأنها تُطابق أسماء تحاليل أخرى بالخطأ
+        if g and len(canon(g)) > 2 and canon(g) not in _SKIP_GROUPS:
             bases.append(g)
 
     syn = {canon(k): v for k, v in SYNONYMS.items()}
@@ -299,10 +329,22 @@ def _is_name_continuation(t: str) -> bool:
 
 # ---------- تقسيم الصناديق إلى كلمات (للمطابقة الأدق) ----------
 _GLUED_NAME_NUM_RE = re.compile(r"([A-Za-z]{2,}[%#]?)([<>]?\d+[.,]\d+)")
-_GLUED_NUM_UNIT_RE = re.compile(r"([<>]?\d+(?:[.,]\d+)?)([A-Za-zµ%][A-Za-z0-9µ%/^.\-]*)")
+# يُفصل الرقم عن ما يليه فقط إذا كان الباقي وحدة أو Flag معروفة (38.2mmHg ، 12.5g/dL ، 17.9H ، 63.9%)
+# وليس أي حروف (1onized = Ionized مشوّهة، وليست رقم 1 + وحدة)
+_UNIT_TAIL = (r"(?:[HLhl]{1,2}|%|[A-Za-zµ]{1,6}/[A-Za-zµ0-9^]{1,6}|mm[Hh]g|mmol|mEq|[mnuµp]g|fL|fl|"
+              r"[Ss]ec|IU|[Uu]|[Gg]|[mM][Ll]|[dD][Ll]|[uµ][Ll])")
+_GLUED_NUM_UNIT_RE = re.compile(r"([<>]?\d+(?:[.,]\d+)?)(" + _UNIT_TAIL + ")")
 _CONFUSABLE = str.maketrans({"o": "0", "l": "1", "i": "1", "|": "1", "!": "1", "s": "5"})
 _TOKEN_CACHE = {"boxes": None, "n": -1, "tokens": [], "phrases": []}
 _TOKEN_LOCK = threading.Lock()
+
+
+_SPACED_DECIMAL_RE = re.compile(r"(?<=\d)\s*[.,]\s+(?=\d)|(?<=\d)\s+[.,]\s*(?=\d)")
+
+
+def _collapse_spaced_decimals(text: str) -> str:
+    """الخطوط ذات العرض الثابت في شاشات الأجهزة تجعل EasyOCR يقرأ 5.81 هكذا '5. 81' و8.8 هكذا '8 . 8'."""
+    return _SPACED_DECIMAL_RE.sub(".", text or "")
 
 
 def _canon2(s: str) -> str:
@@ -342,7 +384,7 @@ def _tokenize(boxes: list[dict]) -> list[dict]:
     """كل صندوق → كلمات بإحداثيات أفقية تقديرية (تناسبًا مع عدد الحروف). first = أول كلمة في الصندوق."""
     toks = []
     for bi, b in enumerate(boxes):
-        text = b["text"]
+        text = _collapse_spaced_decimals(b["text"])
         n = max(len(text), 1)
         w = b["x1"] - b["x0"]
         first = True
@@ -412,16 +454,22 @@ def _find_phrases(level: int, cand: str, phrases: list[dict], others) -> list[di
     ck2 = _canon2(cand)
     if level == 1:
         return [p for p in phrases
-                if p["key2"] == ck2 and p["key"] != ck and not p["has_num"]
-                and (others is None or p["key"] not in others)]
-    if len(ck2) < FUZZY_MIN_LEN:
+                if not p["has_num"] and (others is None or p["key"] not in others)
+                and p["key"] != ck
+                and (p["key2"] == ck2
+                     or (p["raw"][:1] in "Il|1!¦" and len(p["raw"]) > 3 and canon(p["raw"][1:]) == ck))]
+    if len(ck2) < FUZZY_MIN_LEN and "%" not in ck and "#" not in ck:
         return []
     limit = 1 if len(ck2) < 12 else 2
     scored = []
     for p in phrases:
         k2 = p["key2"]
+        pk = p["key"]
+        # OCR كثيرًا ما يقرأ علامة % حرفًا (S أو R أو 8) في أسماء NEUTS/LYMPHS/EOR...
+        if ck.endswith("%") and pk and pk[-1] in "sr8" and not pk.endswith(("%", "#")):
+            pk = pk[:-1] + "%"
         if (p["has_num"] or abs(len(k2) - len(ck2)) > limit or k2[:1] != ck2[:1]
-                or _kind(p["key"]) != _kind(ck)
+                or _kind(pk) != _kind(ck)
                 or (others is not None and p["key"] in others)):
             continue
         d = _lev(k2, ck2, limit)
@@ -443,7 +491,30 @@ def _is_continuation_tok(o: dict, name_box: int) -> bool:
     return canon(s) in _SKIP_GROUPS and o["box"] != name_box
 
 
-def _read_value_after(toks: list[dict], ph: dict, page_w: float):
+_POWER_OF_TEN_RE = re.compile(r"10\d{0,3}")
+
+
+def _repair_stray_digit(num: str, pieces: list[str], explicit_dot: bool = False):
+    """الأجهزة تطبع علامة بعد الرقم (* أو - أو +) وخطًا فاصلًا بين الأعمدة، وEasyOCR يقرؤها أحيانًا رقم 1،
+    كما يقرأ النقطة العشرية الصغيرة 1 أحيانًا. نصلح فقط الأنماط البنيوية الواضحة ونخفض الثقة ليراجعها المستخدم:
+      - ثلاث منازل عشرية أو أكثر وآخرها 1 (0.041 ← 0.04: النجمة قُرئت 1)
+      - جزءان: الأول 3 أرقام فأكثر وينتهي بـ1 والثاني رقم واحد (751 + 7 ← 75.7: النقطة قُرئت 1)
+    يرجع (القيمة، سقف الثقة أو None، ملاحظة)."""
+    if (not explicit_dot and len(pieces) == 2 and re.fullmatch(r"\d{2,}1", pieces[0])
+            and re.fullmatch(r"\d", pieces[1])):
+        return f"{pieces[0][:-1]}.{pieces[1]}", 0.45, "النقطة قُرئت 1"
+    if not explicit_dot and len(pieces) == 2 and re.fullmatch(r"\d1", pieces[1]):
+        return num, 0.5, "آخر رقم قد يكون خط الجدول الفاصل"
+    if "." in num:
+        whole, dec = num.split(".", 1)
+        if len(dec) >= 3:
+            if dec.endswith("1"):
+                return f"{whole}.{dec[:-1]}", 0.5, "علامة/خط الجدول قُرئ 1"
+            return num, 0.4, "منازل عشرية أكثر من المعتاد"
+    return num, None, ""
+
+
+def _read_value_after(toks: list[dict], ph: dict, page_w: float, integer_ok: bool = False):
     """قراءة الصف إلى اليمين من نهاية الاسم بنفس قواعد الأصل. يرجع ('value', num, raw, conf) أو ('blocked',)
     (نجوم/NA/وحدة/بعيد = نهائي) أو ('foreign',) (نص غريب) أو ('none',)."""
     if STAR_TAIL_RE.search(ph["raw"]):
@@ -451,38 +522,107 @@ def _read_value_after(toks: list[dict], ph: dict, page_w: float):
     b = toks[ph["j"]]
     name_conf = min(toks[k]["conf"] for k in range(ph["i"], ph["j"] + 1))
     max_gap = MAX_VALUE_GAP * page_w if page_w else float("inf")
+    # الأسماء القصيرة جدًا (Na / K / pH) تُطابق كلمات "NA" كثيرة في الشاشة،
+    # فنُقيد المسافة الأفقية حتى لا تُؤخذ قيمة من عمود آخر بعيد.
+    if len(canon(ph["raw"])) <= 2:
+        max_gap = min(max_gap, max(b["h"], 10) * 6.0)
     tol = max(b["h"], 10) * 0.9
-    row = sorted(
-        (o for k, o in enumerate(toks)
-         if not (ph["i"] <= k <= ph["j"])
-         and o["x0"] >= b["x1"] - 5
-         and abs(o["yc"] - b["yc"]) <= tol),
-        key=lambda o: o["x0"],
-    )
+    cands = [
+        o for k, o in enumerate(toks)
+        if not (ph["i"] <= k <= ph["j"])
+        and o["x0"] >= b["x1"] - 5
+        and abs(o["yc"] - b["yc"]) <= tol
+    ]
+    # عمود القيمة هو الأقرب أفقياً للاسم؛ نختار داخله الصف الأقرب رأسياً فقط،
+    # حتى لا نأخذ رقم صف مجاور (4.17 بدل 4.62) ولا رقم جدول آخر على اليمين.
+    # الاعتماد على الأرقام فقط في اختيار الصف يمنع الوحدة (%) من جذب صف آخر.
+    if cands:
+        numeric = [o for o in cands
+                   if clean_num(o["text"].strip()) is not None
+                   or re.fullmatch(r"\d+[.,]", o["text"].strip())]
+        pool = numeric or cands
+        min_x = min(o["x0"] for o in pool)
+        col = [o for o in pool if o["x0"] <= min_x + max(20.0, page_w * 0.01)]
+        anchor = min(col, key=lambda o: abs(o["yc"] - b["yc"]))
+        row = sorted((o for o in cands
+                      if abs(o["yc"] - anchor["yc"]) <= max(6.0, anchor["h"] * 0.6)),
+                     key=lambda o: o["x0"])
+    else:
+        row = []
     for i, o in enumerate(row):
         t = o["text"].strip()
         if STAR_TOKEN_RE.fullmatch(t) or NA_TOKEN_RE.fullmatch(t) or UNIT_RE.search(t):
             return ("blocked",)  # نجوم / NA / وحدة قبل أي رقم = لا توجد قيمة
         num = clean_num(t)
+        dot_after = False
+        letter_note = ""
         if num is None:
-            if len(t) <= FLAG_MAX_LEN or _is_continuation_tok(o, b["box"]):
-                continue  # عمود Flag أو تكملة اسم
-            return ("foreign",)  # نص غريب = الخانة فارغة (لا يمنع تجربة مستوى مطابقة أوسع لصف آخر)
+            m = re.fullmatch(r"(\d+)[.,]", t)  # '5.' : رقم تلته نقطة والكسر في الخانة التالية
+            if m:
+                num, dot_after = m.group(1), True
+        if num is None:
+            # أرقام قُرئت حروفًا بعد النقطة: 0.AA ← 0.44
+            m2 = re.fullmatch(r"(\d+)[.,]([A-Za-z]{1,3})", t)
+            if m2:
+                frac = m2.group(2).upper().translate(str.maketrans("AOISBZGT", "40158267"))
+                if frac.isdigit():
+                    num = f"{m2.group(1)}.{frac}"
+                    letter_note = "حروف بدل أرقام"
+        if num is None:
+            # خانة Flag: رمز بلا أرقام (H / L / * / - / +). نص فيه أرقام لا يُعدّ Flag (مثل '5.' المفصولة)
+            if (len(t) <= FLAG_MAX_LEN and not re.search(r"\d", t)) or _is_continuation_tok(o, b["box"]):
+                continue
+            return ("foreign",)  # نص غريب = الخانة فارغة
         if o["x0"] - b["x1"] > max_gap:
             return ("blocked",)  # رقم بعيد جدًا: غالبًا من جدول آخر
+        if re.fullmatch(r"0\d+(?:\.\d+)?", num):
+            return ("foreign",)  # 040 / 05: صفر بادئ بلا نقطة = قراءة مشوّهة (مثل 040si) لا قيمة
 
         raw_used = t
+        pieces = [num]
         value_conf = o["conf"]
+        if letter_note:
+            value_conf = min(value_conf, 0.5)
+            raw_used = f"{t}  [صُحّح: {letter_note}]"
         if "." not in num and i + 1 < len(row):
             nxt = row[i + 1]
             n2 = nxt["text"].strip()
             after = row[i + 2]["text"].strip() if i + 2 < len(row) else ""
-            unit_follows = bool(UNIT_RE.search(after)) or after.startswith("^")
-            if (_DECIMAL_TAIL_RE.fullmatch(n2) and not unit_follows
+            # الرقم التالي جزء من وحدة مثل 10 + ^3/uL فقط إذا كان قوة 10 يليها وحدة، أو تلاه ^
+            unit_follows = after.startswith("^") or (
+                bool(_POWER_OF_TEN_RE.fullmatch(n2)) and bool(UNIT_RE.search(after)))
+            frag = ""
+            if (_DECIMAL_TAIL_RE.fullmatch(n2) and (dot_after or not unit_follows)
                     and nxt["x0"] - o["x1"] <= max(o["h"], 10) * 1.0):
-                num = f"{num}.{n2.lstrip('.,')}"
+                frag = n2.lstrip(".,")
                 raw_used = f"{t} + {n2}"
+            elif n2 in (".", ",", "_") and not dot_after:
+                # النقطة قُرئت شرطة/سطرًا فاصلًا: 84 _ 7  ← 84.7 (مع تخطي ضوضاء منخفضة الثقة)
+                j = i + 2
+                while j < len(row) and j <= i + 4:
+                    t3 = row[j]["text"].strip()
+                    if re.fullmatch(r"\d{1,3}", t3):
+                        if row[j]["conf"] < 0.3 and j + 1 < len(row):
+                            j += 1  # رقم منخفض الثقة غالبًا ضوضاء/تكرار للحرف نفسه
+                            continue
+                        if row[j]["x0"] - o["x1"] <= max(o["h"], 10) * 1.8:
+                            frag = t3
+                            raw_used = f"{t} + {n2} + {t3}"
+                        break
+                    if not (len(t3) <= 2 and row[j]["conf"] < 0.3):
+                        break
+                    j += 1
+            if frag:
+                pieces = [num, frag]
+                num = f"{num}.{frag}"
                 value_conf = min(value_conf, nxt["conf"])
+        num, cap, note = _repair_stray_digit(num, pieces, dot_after)
+        if not note and "." not in num and len(num) >= 3 and not integer_ok:
+            cap, note = 0.45, "رقم بلا نقطة عشرية (قد تكون النقطة ضاعت)"
+        if note:
+            fixed = num != ".".join(pieces) and num != "".join(pieces) and cap in (0.45, 0.5) and "ضاعت" not in note
+            raw_used += f"  [صُحّح: {note}]" if fixed else f"  [تنبيه: {note}]"
+            value_conf = min(value_conf, cap)
         return ("value", num, raw_used, min(name_conf, value_conf))
     return ("none",)
 
@@ -500,12 +640,14 @@ def _scan_boxes(test_name: str, boxes: list[dict], others=None) -> tuple[str, bo
     page_w = max((o["x1"] for o in boxes), default=0)
     blocked = False
     cands = build_candidate_names(test_name)
+    keys = {canon(c) for c in cands}
+    integer_ok = bool(keys & NO_DECIMALS) or any(k in INTEGER_TESTS for k in keys)
 
     for level in (0, 1, 2):
         settled = False  # وُجد الاسم وحُسم أمره (نجوم/NA/وحدة أو صف فارغ): لا نصعد لمستوى أوسع
         for cand in cands:
             for ph in _find_phrases(level, cand, phrases, others):
-                res = _read_value_after(toks, ph, page_w)
+                res = _read_value_after(toks, ph, page_w, integer_ok)
                 if res[0] == "value":
                     return res[1], False, res[2], res[3]
                 if res[0] == "blocked":
@@ -544,7 +686,7 @@ def extract_value(test_name: str, boxes: list[dict], text: str, others=None) -> 
     val, blocked, raw, conf = _scan_boxes(test_name, boxes, others)
     if val or blocked:
         return val, blocked, raw, conf
-    legacy = extract_legacy(test_name, text)
+    legacy = extract_legacy(test_name, _collapse_spaced_decimals(text))
     return legacy, False, ("نص مدمج: " + legacy) if legacy else "", (0.6 if legacy else 0.0)
 
 

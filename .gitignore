@@ -12,6 +12,6 @@ __pycache__/
 *.db
 backups/
 *.corrupt-*.json
-LabReport-Portable.zip
+LabSync-Portable.zip
 installer/
-LabReport-Setup.exe
+LabSync-Setup.exe

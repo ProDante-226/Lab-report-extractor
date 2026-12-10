@@ -2,7 +2,7 @@
 """Build helper (called by build.bat, never imported by the app).
 
 Keeps the shared-database path inside the packaged templates_config.json.
-If the project-root config has a db_path, it is copied to dist/LabReport so a
+If the project-root config has a db_path, it is copied to dist/LabSync so a
 build never ships with an empty/local database path by accident. Template
 contents are left untouched (the app upgrades missing templates on first run).
 """
@@ -11,7 +11,7 @@ import os
 import sys
 
 SRC = "templates_config.json"
-DST = os.path.join("dist", "LabReport", "templates_config.json")
+DST = os.path.join("dist", "LabSync", "templates_config.json")
 
 
 def _read_json(path):

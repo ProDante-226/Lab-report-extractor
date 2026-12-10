@@ -7,7 +7,7 @@ import tempfile
 import threading
 from datetime import datetime
 import tkinter as tk
-from tkinter import filedialog, messagebox, simpledialog, ttk
+from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
 # في وضع windowed (exe بدون نافذة أوامر) لا يوجد stdout، وEasyOCR يطبع تقدم التحميل فيحدث خطأ
 if sys.stdout is None:
@@ -105,6 +105,10 @@ def set_window_icon(win, delay: int = 300):
 
 CONFIG_FILE = os.path.join(BASE_DIR, "templates_config.json")
 DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
+
+# اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
+APP_NAME = "LabSync"
+APP_VERSION = "1.15"
 
 # واجهة البرنامج: ويندوز (Tk) يشكّل العربية ويضبط اتجاهها تلقائيًا، لذلك الافتراضي False.
 # إذا ظهرت الحروف العربية منفصلة أو معكوسة في الواجهة غيّرها إلى True.
@@ -1044,7 +1048,7 @@ def _print_pdf_single_sided(pdf_path: str, printer_name: str):
         if len(doc) == 0:
             raise RuntimeError("ملف PDF لا يحتوي على صفحات.")
 
-        win32print.StartDoc(hdc, (os.path.basename(pdf_path) or "LabReport", None, None, 0))
+        win32print.StartDoc(hdc, (os.path.basename(pdf_path) or APP_NAME, None, None, 0))
         job_started = True
         for page in doc:
             pix = page.get_pixmap(dpi=200, colorspace=fitz.csRGB, alpha=False)
@@ -1287,7 +1291,7 @@ class PDFPreviewWindow(ctk.CTkToplevel):
             parent=self,
             title="حفظ التقرير بصيغة PDF",
             defaultextension=".pdf",
-            initialfile="Lab_Report.pdf",
+            initialfile="LabSync.pdf",
             filetypes=[("PDF", "*.pdf")],
         )
         if not target_path:
@@ -1539,11 +1543,14 @@ def display_datetime(value: str) -> str:
 
 
 ORDER_OPTIONS = {
-    "الاسم (أبجديًا)": "name",
     "الأحدث أولًا": "newest",
     "الأقدم أولًا": "oldest",
+    "الاسم (أبجديًا)": "name",
     "رقم المريض": "number",
 }
+
+DEFAULT_ORDER_LABEL = "الأحدث أولًا"
+TEMPLATE_FILTER_ALL = "كل القوالب"
 
 PRINT_TYPE_LABELS = {value: key for key, value in PRINT_TYPE_NAMES.items()}
 
@@ -2008,16 +2015,36 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         self.db = db
         self.patient_no = str(patient_no or "").strip()
         self._records: dict = {}
+        self._all_records: list = []
         self._preview_win = None
+        self._auto_refresh_job = None
         self.title(T("سجل المريض"))
-        self.geometry("1060x720")
-        self.minsize(820, 520)
+        self.geometry("1180x720")
+        self.minsize(900, 520)
         register_child_window(self)
         set_window_icon(self)
         self.after(100, self.lift)
         self._build_ui()
         self.refresh()
+        self._schedule_auto_refresh()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ---------- تحديث تلقائي ----------
+    AUTO_REFRESH_MS = 5 * 60 * 1000
+
+    def _schedule_auto_refresh(self):
+        try:
+            self._auto_refresh_job = self.after(self.AUTO_REFRESH_MS, self._auto_refresh)
+        except Exception:
+            self._auto_refresh_job = None
+
+    def _auto_refresh(self):
+        self._auto_refresh_job = None
+        try:
+            self.refresh()
+        except Exception:
+            pass
+        self._schedule_auto_refresh()
 
     def _build_ui(self):
         header = ctk.CTkFrame(self)
@@ -2048,24 +2075,45 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         )
         style.map("Patient.Treeview", background=[("selected", "#1E6F50")])
 
-        hist_frame = ctk.CTkFrame(self, fg_color="transparent")
-        hist_frame.pack(fill="both", expand=True, padx=14, pady=(0, 6))
+        filter_row = ctk.CTkFrame(self, fg_color="transparent")
+        filter_row.pack(fill="x", padx=14, pady=(0, 6))
+        ctk.CTkLabel(
+            filter_row, text=T("عرض حسب القالب:"), font=F(12, True), anchor="e"
+        ).pack(side="left", padx=(6, 4))
+        self.template_var = tk.StringVar(value=TEMPLATE_FILTER_ALL)
+        self.template_combo = ctk.CTkComboBox(
+            filter_row, values=self._template_filter_values(), variable=self.template_var,
+            width=240, font=F(12), dropdown_font=F(12),
+            command=lambda _v: self.refresh(),
+        )
+        self.template_combo.pack(side="left", padx=4)
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=14, pady=(0, 6))
+        body.grid_rowconfigure(0, weight=1)
+        # نسبة ثابتة: جزء النتائج أكبر من قائمة السجلات
+        body.grid_columnconfigure(0, weight=2, uniform="patient_split", minsize=250)
+        body.grid_columnconfigure(1, weight=5, uniform="patient_split", minsize=450)
+
+        # يسار: قائمة التحاليل السابقة
+        hist_frame = ctk.CTkFrame(body, fg_color="transparent")
+        hist_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
         ctk.CTkLabel(
             hist_frame, text=T("النتائج السابقة (كل التواريخ):"), font=F(12, True), anchor="e"
         ).pack(fill="x", padx=6, pady=(0, 4))
 
         tree_box = ctk.CTkFrame(hist_frame, fg_color="transparent")
         tree_box.pack(fill="both", expand=True)
-        columns = ("id", "created", "template", "invoice", "tests", "operator")
+        columns = ("id", "created", "template", "patient_no", "tests", "operator")
         headers = {
             "id": "#",
             "created": T("تاريخ التحليل"),
             "template": T("نوع القالب"),
-            "invoice": T("رقم الفاتورة"),
+            "patient_no": T("رقم المريض"),
             "tests": T("عدد التحاليل"),
             "operator": T("الحساب"),
         }
-        widths = {"id": 55, "created": 150, "template": 260, "invoice": 170, "tests": 100, "operator": 150}
+        widths = {"id": 45, "created": 120, "template": 165, "patient_no": 95, "tests": 75, "operator": 95}
         self.tree = ttk.Treeview(
             tree_box, columns=columns, show="headings", style="Patient.Treeview", selectmode="browse"
         )
@@ -2074,41 +2122,39 @@ class PatientHistoryWindow(ctk.CTkToplevel):
             self.tree.column(
                 col, width=widths[col], anchor="w" if col in ("template", "operator") else "center"
             )
-        self.tree.pack(side="left", fill="both", expand=True)
+        tree_box.grid_rowconfigure(0, weight=1)
+        tree_box.grid_columnconfigure(0, weight=1)
+        self.tree.grid(row=0, column=0, sticky="nsew")
         vsb = ttk.Scrollbar(tree_box, orient="vertical", command=self.tree.yview)
-        vsb.pack(side="right", fill="y")
-        self.tree.configure(yscrollcommand=vsb.set)
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb = ttk.Scrollbar(tree_box, orient="horizontal", command=self.tree.xview)
+        hsb.grid(row=1, column=0, sticky="ew")
+        self.tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._show_selected_rows())
         self.tree.bind("<Double-1>", lambda _e: self.preview_selected())
 
-        detail_frame = ctk.CTkFrame(self, fg_color="transparent")
-        detail_frame.pack(fill="both", expand=True, padx=14, pady=(0, 6))
-        ctk.CTkLabel(
-            detail_frame, text=T("تفاصيل السجل المحدد:"), font=F(12, True), anchor="e"
-        ).pack(fill="x", padx=6, pady=(0, 4))
+        # يمين: جدول مقارنة نتائج القالب (التحاليل صفوف والتواريخ أعمدة)
+        detail_frame = ctk.CTkFrame(body, fg_color="transparent")
+        detail_frame.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self.detail_title = ctk.CTkLabel(
+            detail_frame, text=T("مقارنة نتائج القالب (الأحدث أولًا):"), font=F(12, True), anchor="e"
+        )
+        self.detail_title.pack(fill="x", padx=6, pady=(0, 4))
         detail_box = ctk.CTkFrame(detail_frame, fg_color="transparent")
         detail_box.pack(fill="both", expand=True)
-        dcols = ("test", "result", "ref", "unit", "price")
-        dheaders = {
-            "test": T("التحليل"),
-            "result": T("النتيجة"),
-            "ref": T("المدى المرجعي"),
-            "unit": T("الوحدة"),
-            "price": T("السعر"),
-        }
-        dwidths = {"test": 280, "result": 150, "ref": 190, "unit": 120, "price": 100}
-        self.detail_tree = ttk.Treeview(
-            detail_box, columns=dcols, show="headings", style="Patient.Treeview", selectmode="none"
+        detail_box.grid_rowconfigure(0, weight=1)
+        detail_box.grid_columnconfigure(0, weight=1)
+        self.compare_canvas = tk.Canvas(
+            detail_box, bg="#2B2B2B", highlightthickness=0, bd=0,
+            xscrollincrement=20, yscrollincrement=20,
         )
-        for col in dcols:
-            self.detail_tree.heading(col, text=dheaders[col], anchor="center")
-            self.detail_tree.column(
-                col, width=dwidths[col], anchor="w" if col == "test" else "center"
-            )
-        self.detail_tree.pack(side="left", fill="both", expand=True)
-        dvsb = ttk.Scrollbar(detail_box, orient="vertical", command=self.detail_tree.yview)
-        dvsb.pack(side="right", fill="y")
-        self.detail_tree.configure(yscrollcommand=dvsb.set)
+        self.compare_canvas.grid(row=0, column=0, sticky="nsew")
+        dvsb = ttk.Scrollbar(detail_box, orient="vertical", command=self.compare_canvas.yview)
+        dvsb.grid(row=0, column=1, sticky="ns")
+        dhsb = ttk.Scrollbar(detail_box, orient="horizontal", command=self.compare_canvas.xview)
+        dhsb.grid(row=1, column=0, sticky="ew")
+        self.compare_canvas.configure(yscrollcommand=dvsb.set, xscrollcommand=dhsb.set)
+        self.compare_canvas.bind("<MouseWheel>", self._on_compare_wheel)
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.pack(fill="x", padx=14, pady=(0, 12))
@@ -2143,26 +2189,63 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         self.patient_no = str(patient_no or "").strip()
         self.refresh()
 
+    def _template_filter_values(self):
+        """قيمة «كل القوالب» + أسماء القوالب الموجودة في قاعدة البيانات."""
+        options = []
+        try:
+            options = self.db.list_templates()
+        except Exception:
+            options = []
+        if not options:
+            try:
+                app = self._main_app()
+                options = list((getattr(app, "config_data", {}) or {}).get("templates", {}).keys())
+            except Exception:
+                options = []
+        return [TEMPLATE_FILTER_ALL] + [name for name in options if name]
+
     def refresh(self):
+        prev_id = self._selected_id()
         for iid in self.tree.get_children():
             self.tree.delete(iid)
-        for iid in self.detail_tree.get_children():
-            self.detail_tree.delete(iid)
+        try:
+            self.compare_canvas.delete("all")
+        except Exception:
+            pass
         self._records.clear()
 
+        template_filter = (self.template_var.get() or "").strip()
         try:
-            records = self.db.get_patient_history(self.patient_no)
+            options = self._template_filter_values()
+            if list(self.template_combo.cget("values")) != options:
+                self.template_combo.configure(values=options)
+            if template_filter not in options:
+                template_filter = TEMPLATE_FILTER_ALL
+                self.template_var.set(TEMPLATE_FILTER_ALL)
+        except Exception:
+            pass
+
+        try:
+            all_records = self.db.get_patient_history(self.patient_no)
         except Exception as exc:
             messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل المريض:\n{exc}"), parent=self)
             return
 
-        if not records:
+        if not all_records:
+            self._all_records = []
             self.name_lbl.configure(text=T(f"سجل المريض: {self.patient_no or '-'}"))
             self.info_lbl.configure(text=T("لا توجد نتائج محفوظة لهذا الرقم."))
             self.count_lbl.configure(text=T("عدد النتائج: 0"))
             return
 
-        latest = records[0]
+        # الأحدث إلى الأقدم حسب التاريخ والوقت
+        all_records.sort(
+            key=lambda rec: (str(rec.get("created_at") or ""), int(rec.get("id") or 0)),
+            reverse=True,
+        )
+        self._all_records = all_records
+
+        latest = all_records[0]
         name = latest.get("patient_name") or "-"
         self.name_lbl.configure(text=T(f"اسم المريض: {name}  |  رقم المريض: {self.patient_no}"))
         details = [
@@ -2175,6 +2258,13 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         ]
         self.info_lbl.configure(text="   |   ".join(f"{k}: {v}" for k, v in details))
 
+        records = all_records
+        if template_filter != TEMPLATE_FILTER_ALL:
+            records = [
+                rec for rec in all_records
+                if (rec.get("template") or "").strip() == template_filter
+            ]
+
         for rec in records:
             iid = str(rec["id"])
             self._records[iid] = rec
@@ -2182,15 +2272,26 @@ class PatientHistoryWindow(ctk.CTkToplevel):
                 rec["id"],
                 display_datetime(rec["created_at"]),
                 rec.get("template") or "-",
-                rec.get("invoice_no") or "-",
+                rec.get("patient_no") or "-",
                 rec.get("tests_count", 0),
                 rec.get("operator_name") or "-",
             ))
-        self.count_lbl.configure(text=T(f"عدد النتائج: {len(records)}"))
-        first = self.tree.get_children()
-        if first:
-            self.tree.selection_set(first[0])
-            self.tree.focus(first[0])
+        if template_filter != TEMPLATE_FILTER_ALL:
+            self.count_lbl.configure(
+                text=T(f"عدد النتائج: {len(records)} (من أصل {len(all_records)})")
+            )
+        else:
+            self.count_lbl.configure(text=T(f"عدد النتائج: {len(records)}"))
+
+        target = prev_id if prev_id and str(prev_id) in self._records else None
+        if target is None:
+            children = self.tree.get_children()
+            target = int(children[0]) if children else None
+        if target is not None:
+            iid = str(target)
+            self.tree.selection_set(iid)
+            self.tree.focus(iid)
+            self.tree.see(iid)
             self._show_selected_rows()
 
     def _selected_id(self):
@@ -2211,9 +2312,21 @@ class PatientHistoryWindow(ctk.CTkToplevel):
             messagebox.showwarning(T("تنبيه"), T("السجل المحدد غير موجود."), parent=self)
         return rec
 
+    @staticmethod
+    def _date_header(value, with_time: bool = False) -> str:
+        """تاريخ رأس العمود (يوم/شهر/سنة، مع الوقت عند الحاجة للتمييز)."""
+        try:
+            dt = datetime.strptime(str(value or ""), "%Y-%m-%d %H:%M:%S")
+            return dt.strftime("%d/%m/%Y %H:%M" if with_time else "%d/%m/%Y")
+        except Exception:
+            return str(value or "")
+
     def _show_selected_rows(self):
-        for iid in self.detail_tree.get_children():
-            self.detail_tree.delete(iid)
+        """مقارنة زمنية لكل قالب على حدة: التحاليل صفوف، والتواريخ أعمدة في الأعلى (الأحدث أولًا)."""
+        try:
+            self.compare_canvas.delete("all")
+        except Exception:
+            pass
         report_id = self._selected_id()
         if report_id is None:
             return
@@ -2223,8 +2336,176 @@ class PatientHistoryWindow(ctk.CTkToplevel):
             return
         if not rec:
             return
-        for name, value, ref, unit, price in rec.get("rows") or []:
-            self.detail_tree.insert("", "end", values=(name, value, ref, unit, price))
+
+        template = (rec.get("template") or "").strip()
+        # كل سجلات المريض من نفس القالب فقط (عدم خلط القوالب المختلفة)
+        group = [
+            r for r in self._all_records
+            if (r.get("template") or "").strip() == template
+        ] or [rec]
+        # قراءة صفوف التحاليل كاملة لكل سجل في المجموعة (نتائج البحث لا تتضمنها)
+        full_group = []
+        for r in group:
+            if str(r.get("id")) == str(rec.get("id")):
+                full_group.append(rec)
+                continue
+            try:
+                full = self.db.get_report(int(r["id"]))
+            except Exception:
+                full = None
+            if full:
+                full_group.append(full)
+        group = full_group
+        group.sort(
+            key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)),
+            reverse=True,
+        )
+
+        # أسماء التحاليل المستخدمة في هذا القالب (من الأحدث إلى الأقدم)
+        names = []
+        for r in group:
+            for row in r.get("rows") or []:
+                if not row:
+                    continue
+                name = str(row[0] or "").strip()
+                if name and name not in names:
+                    names.append(name)
+
+        # قيم كل سجل مجمّعة بالاسم
+        value_maps = []
+        for r in group:
+            values_by_name = {}
+            for row in r.get("rows") or []:
+                if not row:
+                    continue
+                name = str(row[0] or "").strip()
+                if not name:
+                    continue
+                value = row[1] if len(row) > 1 else ""
+                current = values_by_name.get(name)
+                if current is None or (not str(current).strip() and str(value).strip()):
+                    values_by_name[name] = value
+            value_maps.append(values_by_name)
+
+        # رؤوس الأعمدة: التحليل ثم تاريخ كل سجل (الأحدث أولًا)
+        base_labels = [self._date_header(r.get("created_at")) for r in group]
+        label_counts = {}
+        for label in base_labels:
+            label_counts[label] = label_counts.get(label, 0) + 1
+        date_labels = [
+            self._date_header(r.get("created_at"), with_time=True)
+            if label_counts.get(label, 0) > 1 else label
+            for r, label in zip(group, base_labels)
+        ]
+
+        self._draw_compare_table(names, value_maps, date_labels)
+
+        try:
+            self.detail_title.configure(
+                text=T(f"مقارنة نتائج القالب: {template or '-'} (الأحدث أولًا)")
+            )
+        except Exception:
+            pass
+
+    # ---------- رسم جدول المقارنة (خطوط ثابتة بين الأيام) ----------
+    COMPARE_TEST_W = 230
+    COMPARE_DATE_W = 150
+    COMPARE_ROW_H = 28
+    COMPARE_HEADER_H = 34
+
+    @staticmethod
+    def _fit_text(value, max_width: float, font) -> str:
+        text = str(value or "")
+        if not text:
+            return ""
+        try:
+            if font is None or font.measure(text) <= max_width:
+                return text
+            ell = "…"
+            while text and font.measure(text + ell) > max_width:
+                text = text[:-1]
+            return text + ell
+        except Exception:
+            return text[: max(1, int(max_width) // 7)]
+
+    def _draw_compare_table(self, names, value_maps, date_labels):
+        """رسم الجدول بأعمدة ثابتة العرض وخطوط فاصلة بين كل يوم."""
+        cv = self.compare_canvas
+        cv.delete("all")
+        test_w = self.COMPARE_TEST_W
+        date_w = self.COMPARE_DATE_W
+        row_h = self.COMPARE_ROW_H
+        header_h = self.COMPARE_HEADER_H
+        days = len(date_labels)
+        total_w = test_w + date_w * days
+        rows = names or []
+        total_h = header_h + row_h * max(1, len(rows))
+        try:
+            cell_font = tkfont.Font(family="Tahoma", size=10)
+            head_font = tkfont.Font(family="Tahoma", size=10, weight="bold")
+        except Exception:
+            cell_font = head_font = None
+        cv.configure(scrollregion=(0, 0, total_w + 2, total_h + 2))
+
+        # رؤوس الأعمدة: التحليل + التواريخ (الأحدث أولًا)
+        cv.create_rectangle(0, 0, total_w, header_h, fill="#1F4E78", outline="")
+        cv.create_text(
+            10, header_h / 2, text=T("التحليل"), anchor="w", fill="#FFFFFF",
+            font=("Tahoma", 10, "bold"),
+        )
+        for i, label in enumerate(date_labels):
+            x0 = test_w + i * date_w
+            cv.create_text(
+                x0 + date_w / 2, header_h / 2, text=label, fill="#FFFFFF",
+                font=("Tahoma", 10, "bold"),
+            )
+
+        if rows:
+            for r, name in enumerate(rows):
+                y0 = header_h + r * row_h
+                if r % 2 == 1:
+                    cv.create_rectangle(0, y0, total_w, y0 + row_h, fill="#313131", outline="")
+                shown = self._fit_text(name, test_w - 14, cell_font or head_font)
+                cv.create_text(
+                    10, y0 + row_h / 2, text=shown, anchor="w", fill="#E6E6E6",
+                    font=("Tahoma", 10),
+                )
+                for i in range(days):
+                    value = self._fit_text(
+                        value_maps[i].get(name, ""), date_w - 10, cell_font
+                    )
+                    x0 = test_w + i * date_w
+                    cv.create_text(
+                        x0 + date_w / 2, y0 + row_h / 2, text=value, fill="#E6E6E6",
+                        font=("Tahoma", 10),
+                    )
+        else:
+            cv.create_text(
+                total_w / 2, header_h + row_h / 2, text=T("لا توجد نتائج"),
+                fill="#9AA0A6", font=("Tahoma", 10),
+            )
+
+        # خطوط فاصلة واضحة بين كل يوم وبين الصفوف
+        line_color = "#6B7280"
+        border_color = "#1F4E78"
+        for i in range(days + 1):
+            x = test_w + i * date_w
+            cv.create_line(x, 0, x, total_h, fill=line_color)
+        for r in range(len(rows) + 1):
+            y = header_h + r * row_h
+            cv.create_line(0, y, total_w, y, fill=line_color)
+        cv.create_line(test_w, 0, test_w, total_h, fill=border_color, width=2)
+        cv.create_rectangle(0, 0, total_w, total_h, outline=border_color)
+        cv.xview_moveto(0)
+        cv.yview_moveto(0)
+
+    def _on_compare_wheel(self, event):
+        try:
+            step = -1 if event.delta > 0 else 1
+            self.compare_canvas.yview_scroll(step, "units")
+        except Exception:
+            pass
+        return "break"
 
     def preview_selected(self):
         rec = self._selected_record()
@@ -2285,6 +2566,12 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         self.on_close()
 
     def on_close(self):
+        if self._auto_refresh_job is not None:
+            try:
+                self.after_cancel(self._auto_refresh_job)
+            except Exception:
+                pass
+            self._auto_refresh_job = None
         try:
             if getattr(self.parent, "_patient_win", None) is self:
                 self.parent._patient_win = None
@@ -2305,7 +2592,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self.db = db
         self.title(T("سجل النتائج المحفوظة"))
         self.geometry("1180x720")
-        self.minsize(900, 520)
+        self.minsize(1000, 540)
         register_child_window(self)
         set_window_icon(self)
         self.after(100, self.lift)
@@ -2314,13 +2601,38 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self._print_log_win = None
         self._audit_log_win = None
         self._patient_win = None
+        self._auto_refresh_job = None
         self._build_ui()
         # العرض الافتراضي: نتائج اليوم فقط لتسريع الفتح عند وجود سجلات كثيرة
         today = datetime.now().strftime("%d/%m/%Y")
         self.date_from_var.set(today)
         self.date_to_var.set(today)
         self.refresh()
+        self._schedule_auto_refresh()
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ---------- تحديث تلقائي ----------
+    AUTO_REFRESH_MS = 5 * 60 * 1000
+
+    def _schedule_auto_refresh(self):
+        """تحديث تلقائي لقاعدة البيانات كل خمس دقائق مع الحفاظ على التحديد الحالي."""
+        try:
+            self._auto_refresh_job = self.after(self.AUTO_REFRESH_MS, self._auto_refresh)
+        except Exception:
+            self._auto_refresh_job = None
+
+    def _auto_refresh(self):
+        self._auto_refresh_job = None
+        try:
+            selected = set(self.tree.selection())
+            self.refresh()
+            keep = tuple(iid for iid in selected if self.tree.exists(iid))
+            if keep:
+                self.tree.selection_set(keep)
+                self._sync_checks_to_selection()
+        except Exception:
+            pass
+        self._schedule_auto_refresh()
 
     # ---------- بناء الواجهة ----------
     def _build_ui(self):
@@ -2372,8 +2684,17 @@ class ResultsLogWindow(ctk.CTkToplevel):
         search_entry.pack(side="left", padx=4)
         search_entry.bind("<Return>", lambda _e: self.refresh())
 
+        ctk.CTkLabel(filter_row, text=T("القالب:"), font=F(12, True)).pack(side="left", padx=(16, 4))
+        self.template_var = tk.StringVar(value=TEMPLATE_FILTER_ALL)
+        self.template_combo = ctk.CTkComboBox(
+            filter_row, values=self._template_filter_values(), variable=self.template_var,
+            width=180, font=F(12), dropdown_font=F(12),
+            command=lambda _v: self.refresh(),
+        )
+        self.template_combo.pack(side="left", padx=4)
+
         ctk.CTkLabel(filter_row, text=T("ترتيب حسب:"), font=F(12, True)).pack(side="left", padx=(16, 4))
-        self.order_var = tk.StringVar(value=list(ORDER_OPTIONS.keys())[0])
+        self.order_var = tk.StringVar(value=DEFAULT_ORDER_LABEL)
         ctk.CTkComboBox(filter_row, values=list(ORDER_OPTIONS.keys()), variable=self.order_var,
                         width=155, font=F(12), dropdown_font=F(12),
                         command=lambda _v: self.refresh()).pack(side="left", padx=4)
@@ -2442,14 +2763,13 @@ class ResultsLogWindow(ctk.CTkToplevel):
         )
         style.map("Lab.Treeview", background=[("selected", "#1E6F50")])
 
-        columns = ("check", "id", "name", "national_id", "invoice", "template", "patient_no", "lab_no",
+        columns = ("check", "id", "name", "national_id", "template", "patient_no", "lab_no",
                    "lab_manager", "created", "operator", "tests")
         headers = {
             "check": "✓",
             "id": "#",
             "name": T("اسم المريض"),
             "national_id": T("الرقم القومي"),
-            "invoice": T("رقم الفاتورة"),
             "template": T("نوع القالب"),
             "patient_no": T("رقم المريض"),
             "lab_no": T("رقم المعمل"),
@@ -2459,7 +2779,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
             "tests": T("عدد التحاليل"),
         }
         widths = {
-            "check": 40, "id": 50, "name": 190, "national_id": 130, "invoice": 110, "template": 190,
+            "check": 40, "id": 50, "name": 190, "national_id": 130, "template": 190,
             "patient_no": 100, "lab_no": 100, "lab_manager": 130, "created": 135,
             "operator": 130, "tests": 90,
         }
@@ -2519,8 +2839,23 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self.query_var.set("")
         self.date_from_var.set("")
         self.date_to_var.set("")
-        self.order_var.set(list(ORDER_OPTIONS.keys())[0])
+        self.order_var.set(DEFAULT_ORDER_LABEL)
+        self.template_var.set(TEMPLATE_FILTER_ALL)
         self.refresh()
+
+    def _template_filter_values(self):
+        """قيمة «كل القوالب» + أسماء القوالب الموجودة في قاعدة البيانات."""
+        options = []
+        try:
+            options = self.db.list_templates()
+        except Exception:
+            options = []
+        if not options:
+            try:
+                options = list((getattr(self.parent, "config_data", {}) or {}).get("templates", {}).keys())
+            except Exception:
+                options = []
+        return [TEMPLATE_FILTER_ALL] + [name for name in options if name]
 
     def refresh(self):
         date_from = normalize_date_input(self.date_from_var.get())
@@ -2529,14 +2864,31 @@ class ResultsLogWindow(ctk.CTkToplevel):
             if raw.strip() and not norm:
                 messagebox.showwarning(T("تنبيه"), T("صيغة التاريخ يجب أن تكون DD/MM/YYYY"), parent=self)
                 return
+        # تحديث خيارات القالب مع الإبقاء على الاختيار الحالي إن وُجد
+        template_filter = (self.template_var.get() or "").strip()
+        try:
+            options = self._template_filter_values()
+            if list(self.template_combo.cget("values")) != options:
+                self.template_combo.configure(values=options)
+            if template_filter not in options:
+                template_filter = TEMPLATE_FILTER_ALL
+                self.template_var.set(TEMPLATE_FILTER_ALL)
+        except Exception:
+            pass
         try:
             records = self.db.search(
                 query=self.query_var.get(), date_from=date_from, date_to=date_to,
-                order=ORDER_OPTIONS.get(self.order_var.get(), "name"),
+                order=ORDER_OPTIONS.get(self.order_var.get(), "newest"),
             )
         except Exception as exc:
             messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل النتائج:\n{exc}"), parent=self)
             return
+
+        if template_filter and template_filter != TEMPLATE_FILTER_ALL:
+            records = [
+                rec for rec in records
+                if (rec.get("template") or "").strip() == template_filter
+            ]
 
         for iid in self.tree.get_children():
             self.tree.delete(iid)
@@ -2550,7 +2902,6 @@ class ResultsLogWindow(ctk.CTkToplevel):
                 rec["id"],
                 rec["patient_name"] or "-",
                 rec["national_id"] or "-",
-                rec["invoice_no"] or "-",
                 rec["template"] or "-",
                 rec["patient_no"] or "-",
                 rec["lab_no"] or "-",
@@ -2893,6 +3244,12 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self._print_log_win = PrintLogWindow(self, self.db)
 
     def on_close(self):
+        if self._auto_refresh_job is not None:
+            try:
+                self.after_cancel(self._auto_refresh_job)
+            except Exception:
+                pass
+            self._auto_refresh_job = None
         for win in (self._print_log_win, self._audit_log_win, self._patient_win):
             try:
                 if win is not None and win.winfo_exists():
@@ -2913,7 +3270,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
 class CBCApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title(T("Lab Extractor"))
+        self.title(f"{APP_NAME} {APP_VERSION}")
         self.geometry("1060x900")
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
@@ -2992,7 +3349,7 @@ class CBCApp(ctk.CTk):
             self.after(300, self._show_db_offline_notice)
             try:
                 # تذكير دائم في عنوان النافذة بأن العمل جارٍ على قاعدة محلية مؤقتة
-                self.title(T("Lab Extractor - قاعدة محلية مؤقتة"))
+                self.title(f"{APP_NAME} {APP_VERSION} - " + T("قاعدة محلية مؤقتة"))
             except Exception:
                 pass
 
@@ -3142,8 +3499,11 @@ class CBCApp(ctk.CTk):
         header.pack(fill="x", padx=20, pady=(12, 6))
 
         ctk.CTkLabel(
-            header, text=T("نظام استخراج التحاليل بالقوالب واستعراض وطباعة PDF"), font=F(20, True)
+            header, text=T(f"{APP_NAME} معمل الاورام "), font=F(20, True)
         ).pack(side="left", expand=True)
+        ctk.CTkLabel(
+            header, text=f"v{APP_VERSION}", font=F(11), text_color="#8A94A6"
+        ).pack(side="left", padx=(0, 8))
 
         self.login_btn = ctk.CTkButton(
             header, text=T("تسجيل الدخول"), width=120, height=34, font=F(12, True),
@@ -3385,7 +3745,7 @@ class CBCApp(ctk.CTk):
             self.log_box._textbox.tag_configure("rtl", justify="right")
         except Exception:
             pass
-        self.log("جاهز.")
+        self.log(f"جاهز. {APP_NAME} الإصدار {APP_VERSION}")
 
     # ---------- أدوات ----------
     def log(self, msg: str):

@@ -46,16 +46,16 @@ if errorlevel 1 (
 rem ---------- keep user data from the previous build (dist is deleted below) ----------
 rem Do NOT clear KEEP: if a previous build was interrupted after deleting dist,
 rem KEEP still holds the last good database/config and must survive.
-set "KEEP=%TEMP%\labreport_keep"
+set "KEEP=%TEMP%\labsync_keep"
 if not exist "%KEEP%" mkdir "%KEEP%"
-if exist dist\LabReport\templates_config.json copy /y dist\LabReport\templates_config.json "%KEEP%\" >nul
-if exist dist\LabReport\lab_results.db copy /y dist\LabReport\lab_results.db "%KEEP%\" >nul
-if exist dist\LabReport\easyocr_models xcopy /e /i /y /q dist\LabReport\easyocr_models "%KEEP%\easyocr_models" >nul
+if exist dist\LabSync\templates_config.json copy /y dist\LabSync\templates_config.json "%KEEP%\" >nul
+if exist dist\LabSync\lab_results.db copy /y dist\LabSync\lab_results.db "%KEEP%\" >nul
+if exist dist\LabSync\easyocr_models xcopy /e /i /y /q dist\LabSync\easyocr_models "%KEEP%\easyocr_models" >nul
 
 rmdir /s /q build dist 2>nul
 
 rem ---------- build ----------
-"%PY%" -m PyInstaller --noconfirm --clean --onedir --windowed --name LabReport ^
+"%PY%" -m PyInstaller --noconfirm --clean --onedir --windowed --name LabSync ^
   --icon icon.ico --add-data "icon.ico;." ^
   --collect-all torch --collect-all torchvision ^
   --collect-all customtkinter --collect-all easyocr ^
@@ -69,19 +69,19 @@ if errorlevel 1 (
   pause & exit /b 1
 )
 
-rem ---------- restore / copy the files the program reads next to LabReport.exe ----------
-if exist "%KEEP%\templates_config.json" copy /y "%KEEP%\templates_config.json" dist\LabReport\ >nul
-if exist "%KEEP%\lab_results.db" copy /y "%KEEP%\lab_results.db" dist\LabReport\ >nul
-if exist "%KEEP%\easyocr_models" xcopy /e /i /y /q "%KEEP%\easyocr_models" dist\LabReport\easyocr_models >nul
+rem ---------- restore / copy the files the program reads next to LabSync.exe ----------
+if exist "%KEEP%\templates_config.json" copy /y "%KEEP%\templates_config.json" dist\LabSync\ >nul
+if exist "%KEEP%\lab_results.db" copy /y "%KEEP%\lab_results.db" dist\LabSync\ >nul
+if exist "%KEEP%\easyocr_models" xcopy /e /i /y /q "%KEEP%\easyocr_models" dist\LabSync\easyocr_models >nul
 
 rem EasyOCR models (offline use): project folder first, then the default EasyOCR cache
-if not exist dist\LabReport\easyocr_models if exist easyocr_models xcopy /e /i /y /q easyocr_models dist\LabReport\easyocr_models >nul
-if not exist dist\LabReport\easyocr_models if exist "%USERPROFILE%\.EasyOCR\model" xcopy /e /i /y /q "%USERPROFILE%\.EasyOCR\model" dist\LabReport\easyocr_models >nul
+if not exist dist\LabSync\easyocr_models if exist easyocr_models xcopy /e /i /y /q easyocr_models dist\LabSync\easyocr_models >nul
+if not exist dist\LabSync\easyocr_models if exist "%USERPROFILE%\.EasyOCR\model" xcopy /e /i /y /q "%USERPROFILE%\.EasyOCR\model" dist\LabSync\easyocr_models >nul
 
 rem ---------- config: keep the newest file (project root vs previous build) ----------
 rem xcopy /d copies only when the project config is newer, so an older config
 rem restored from the previous build cannot roll back db_path or the new templates.
-if exist templates_config.json xcopy /d /y /q templates_config.json dist\LabReport\ >nul
+if exist templates_config.json xcopy /d /y /q templates_config.json dist\LabSync\ >nul
 
 rem the packaged config must always keep the shared-db path (never ship it empty)
 if exist build_sync_config.py (
@@ -90,26 +90,26 @@ if exist build_sync_config.py (
 )
 
 rem optional files
-if exist PORTABLE_README.txt copy /y PORTABLE_README.txt dist\LabReport\README-PORTABLE.txt >nul
-if exist logo.png copy /y logo.png dist\LabReport\ >nul
-if exist fonts xcopy /e /i /y /q fonts dist\LabReport\fonts >nul
+if exist PORTABLE_README.txt copy /y PORTABLE_README.txt dist\LabSync\README-PORTABLE.txt >nul
+if exist logo.png copy /y logo.png dist\LabSync\ >nul
+if exist fonts xcopy /e /i /y /q fonts dist\LabSync\fonts >nul
 
-if not exist dist\LabReport\easyocr_models echo [NOTE] OCR models not bundled: the first run needs internet to download them.
+if not exist dist\LabSync\easyocr_models echo [NOTE] OCR models not bundled: the first run needs internet to download them.
 
 rem ---------- portable ZIP package (ready to install/copy anywhere) ----------
-set "ZIP=LabReport-Portable.zip"
+set "ZIP=LabSync-Portable.zip"
 if exist "%ZIP%" del /q "%ZIP%" >nul 2>nul
 
 set "ZIP_OK="
 where tar >nul 2>nul
 if not errorlevel 1 (
-  tar -a -c -f "%ZIP%" -C dist LabReport >nul 2>nul
+  tar -a -c -f "%ZIP%" -C dist LabSync >nul 2>nul
   if exist "%ZIP%" set "ZIP_OK=1"
 )
 if not defined ZIP_OK (
   if exist "%ZIP%" del /q "%ZIP%" >nul 2>nul
   echo Creating the portable ZIP with PowerShell, please wait...
-  powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'dist\LabReport' -DestinationPath '%ZIP%' -Force"
+  powershell -NoProfile -ExecutionPolicy Bypass -Command "Compress-Archive -Path 'dist\LabSync' -DestinationPath '%ZIP%' -Force"
   if exist "%ZIP%" set "ZIP_OK=1"
 )
 
@@ -117,12 +117,12 @@ echo.
 if defined ZIP_OK (
   echo Portable package created:
   echo   %CD%\%ZIP%
-  echo Extract it anywhere writable, then run LabReport.exe inside the LabReport folder.
+  echo Extract it anywhere writable, then run LabSync.exe inside the LabSync folder.
 ) else (
   echo [WARN] Could not create the portable ZIP automatically.
-  echo        You can ZIP the folder dist\LabReport manually.
+  echo        You can ZIP the folder dist\LabSync manually.
 )
-echo EXE folder: dist\LabReport\LabReport.exe
+echo EXE folder: dist\LabSync\LabSync.exe
 
 rem ---------- Windows Setup (Inno Setup) ----------
 call :build_setup
@@ -133,7 +133,7 @@ if errorlevel 1 (
 ) else (
   echo.
   echo Windows Setup created:
-  echo   %CD%\installer\LabReport-Setup.exe
+  echo   %CD%\installer\LabSync-Setup.exe
 )
 
 pause
@@ -169,8 +169,8 @@ if not exist installer.iss (
   echo [WARN] installer.iss not found next to build.bat.
   exit /b 1
 )
-if not exist dist\LabReport\LabReport.exe (
-  echo [WARN] dist\LabReport\LabReport.exe not found - skipping the Setup file.
+if not exist dist\LabSync\LabSync.exe (
+  echo [WARN] dist\LabSync\LabSync.exe not found - skipping the Setup file.
   exit /b 1
 )
 
