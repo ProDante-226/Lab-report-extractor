@@ -3,7 +3,7 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('icon.ico', '.')]
 binaries = []
-hiddenimports = ['win32timezone', 'win32api', 'win32print']
+hiddenimports = ['win32timezone', 'win32api', 'win32print', 'tests_library']
 tmp_ret = collect_all('torch')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('torchvision')

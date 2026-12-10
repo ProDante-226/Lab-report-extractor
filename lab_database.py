@@ -79,6 +79,8 @@ PATIENT_FIELDS = (
     "lab_manager",
     "operator_name",
     "operator_info",
+    "comment_title",
+    "comment_note",
 )
 
 _SCHEMA = """
@@ -238,6 +240,8 @@ class LabDatabase:
             "deleted_by": "TEXT NOT NULL DEFAULT ''",
             "secure_blob": "TEXT NOT NULL DEFAULT ''",
             "tests_count": "INTEGER NOT NULL DEFAULT 0",
+            "comment_title": "TEXT NOT NULL DEFAULT ''",
+            "comment_note": "TEXT NOT NULL DEFAULT ''",
         }
         for column, ddl in new_columns.items():
             if column not in existing:
@@ -423,6 +427,56 @@ class LabDatabase:
         self._patient_cache[report_id] = data
         return report_id
 
+    def update_report(self, report_id: int, patient: dict, rows, template: str = None,
+                      username: str = "") -> bool:
+        """تعديل سجل موجود مع الحفاظ على رقمه وتاريخه ورقم فاتورته وبيانات منشئه الأصلي."""
+        conn = self.connect()
+        row = conn.execute(
+            "SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (int(report_id),)
+        ).fetchone()
+        if row is None:
+            raise ValueError("السجل المطلوب غير موجود أو محذوف.")
+
+        if (row["secure_blob"] or "").strip():
+            old_patient, _old_tests = self._unpack_secure(row["secure_blob"])
+        else:
+            old_patient = self._legacy_patient(row)
+
+        data = {}
+        for field in PATIENT_FIELDS:
+            value = patient.get(field, old_patient.get(field, ""))
+            data[field] = str(value or "").strip()
+
+        # لا تتغير هوية السجل عند التعديل: الفاتورة ومنشئ السجل الأصلي يبقيان كما هما
+        for field in ("invoice_no", "operator_name", "operator_info"):
+            data[field] = str(old_patient.get(field, "") or "").strip()
+
+        tests = []
+        for test_row in rows or []:
+            name, value, ref, unit, price = (list(test_row) + ["", "", "", "", ""])[:5]
+            tests.append(
+                (str(name or "").strip(), str(value or "").strip(),
+                 str(ref or "").strip(), str(unit or "").strip(), str(price or "").strip())
+            )
+
+        target_template = str(template if template is not None else row["template"] or "")
+        blob = self._pack_secure(data, tests)
+        with conn:
+            conn.execute(
+                "UPDATE reports SET template = ?, secure_blob = ?, tests_count = ? WHERE id = ?",
+                (target_template, blob, len(tests), int(report_id)),
+            )
+            # تنظيف صفوف الصيغة القديمة إن كانت موجودة
+            conn.execute("DELETE FROM report_tests WHERE report_id = ?", (int(report_id),))
+
+        self._patient_cache[int(report_id)] = data
+        actor = str(username or data.get("operator_name") or "").strip()
+        self.log_audit(
+            "report_edit", int(report_id), actor,
+            f"تعديل نتيجة المريض: {data.get('patient_name') or data.get('patient_no') or '-'}",
+        )
+        return True
+
     # ------------------------------------------------------------------
     # البحث والقراءة
     # ------------------------------------------------------------------
@@ -461,7 +515,8 @@ class LabDatabase:
         name_key = name.casefold()
         number_key = number.casefold()
         number_fields = ("patient_no", "lab_no", "national_id", "invoice_no")
-        query_fields = ("patient_name",) + number_fields
+        # ????? ????? ??????? ???? ??? ??? ?????? ???? ?????? ??? (???? ??? ????/??????/????)
+        query_fields = ("patient_name", "patient_no")
 
         keyed = []
         for row in result:
@@ -494,6 +549,22 @@ class LabDatabase:
 
         keyed.sort(key=lambda item: item[0])
         return [data for _key, data in keyed]
+
+    def get_patient_history(self, patient_no: str):
+        """كل سجلات رقم المريض نفسه (بلا تحديد تاريخ)، الأحدث أولًا."""
+        key = str(patient_no or "").strip().casefold()
+        if not key:
+            return []
+        records = self.search(number=str(patient_no or "").strip(), order="newest")
+        return [
+            rec for rec in records
+            if str(rec.get("patient_no") or "").strip().casefold() == key
+        ]
+
+    def find_patient_by_no(self, patient_no: str):
+        """أحدث بيانات مريض محفوظة بنفس رقم المريض، أو None."""
+        history = self.get_patient_history(patient_no)
+        return history[0] if history else None
 
     def get_report(self, report_id: int):
         """يرجع سجلًا كاملًا: {'patient', 'rows', 'template', 'created_at', 'id'} أو None."""
@@ -877,14 +948,28 @@ class LabDatabase:
         dst = sqlite3.connect(target)
         try:
             src.backup(dst)
-        finally:
+        except Exception:
+            # لا نترك ملف نسخة ناقصًا إذا فشل النسخ في المنتصف
+            try:
+                dst.close()
+            except Exception:
+                pass
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+            raise
+        else:
             dst.close()
         self._prune_backups(target_dir, keep)
         return target
 
-    def auto_backup(self, keep: int = 20) -> str:
-        """نسخة احتياطية واحدة يوميًا عند بدء التشغيل. يرجع المسار أو '' إن وُجدت نسخة اليوم."""
-        target_dir = self._backup_dir()
+    def auto_backup(self, keep: int = 20, backup_dir: str = "") -> str:
+        """نسخة احتياطية واحدة يوميًا (في المجلد المحدد أو بجانب القاعدة).
+
+        يرجع المسار أو '' إن وُجدت نسخة اليوم بالفعل.
+        """
+        target_dir = backup_dir or self._backup_dir()
         today = datetime.now().strftime("%Y%m%d")
         if glob.glob(os.path.join(target_dir, f"lab_results-{today}-*.db")):
             return ""

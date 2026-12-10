@@ -11,6 +11,11 @@ if not exist icon.ico (
   echo [ERROR] icon.ico not found next to build.bat
   pause & exit /b 1
 )
+if not exist tests_library.py (
+  echo [ERROR] tests_library.py not found next to build.bat
+  echo         It contains the test registry and the default templates.
+  pause & exit /b 1
+)
 
 set "PY=.venv\Scripts\python.exe"
 if not exist "%PY%" (
@@ -29,6 +34,13 @@ if errorlevel 1 (
     echo         .venv\Scripts\python.exe -m pip install pyinstaller
     pause & exit /b 1
   )
+)
+
+rem ---------- Python syntax check (fail early instead of shipping broken code) ----------
+"%PY%" -m py_compile app.py lab_database.py lab_values.py lab_ocr.py tests_library.py
+if errorlevel 1 (
+  echo [ERROR] Python syntax check failed. Fix the file above and run build.bat again.
+  pause & exit /b 1
 )
 
 rem ---------- keep user data from the previous build (dist is deleted below) ----------
@@ -50,6 +62,7 @@ rem ---------- build ----------
   --collect-all arabic_reshaper --collect-all bidi ^
   --collect-all cv2 --collect-all fitz ^
   --hidden-import win32timezone --hidden-import win32api --hidden-import win32print ^
+  --hidden-import tests_library ^
   app.py
 if errorlevel 1 (
   echo [ERROR] Build failed.
@@ -65,8 +78,18 @@ rem EasyOCR models (offline use): project folder first, then the default EasyOCR
 if not exist dist\LabReport\easyocr_models if exist easyocr_models xcopy /e /i /y /q easyocr_models dist\LabReport\easyocr_models >nul
 if not exist dist\LabReport\easyocr_models if exist "%USERPROFILE%\.EasyOCR\model" xcopy /e /i /y /q "%USERPROFILE%\.EasyOCR\model" dist\LabReport\easyocr_models >nul
 
+rem ---------- config: keep the newest file (project root vs previous build) ----------
+rem xcopy /d copies only when the project config is newer, so an older config
+rem restored from the previous build cannot roll back db_path or the new templates.
+if exist templates_config.json xcopy /d /y /q templates_config.json dist\LabReport\ >nul
+
+rem the packaged config must always keep the shared-db path (never ship it empty)
+if exist build_sync_config.py (
+  "%PY%" build_sync_config.py
+  if errorlevel 1 echo [WARN] Could not sync db_path into the packaged config.
+)
+
 rem optional files
-if exist templates_config.json if not exist dist\LabReport\templates_config.json copy /y templates_config.json dist\LabReport\ >nul
 if exist PORTABLE_README.txt copy /y PORTABLE_README.txt dist\LabReport\README-PORTABLE.txt >nul
 if exist logo.png copy /y logo.png dist\LabReport\ >nul
 if exist fonts xcopy /e /i /y /q fonts dist\LabReport\fonts >nul
