@@ -336,6 +336,31 @@ class LabDatabase:
         self._patient_cache[report_id] = patient
         return patient
 
+    def _row_has_results(self, row) -> bool:
+        """هل يحتوي السجل على أي قيمة نتيجة محفوظة؟ (سجلات الطلب تكون بلا قيم)."""
+        blob = (row["secure_blob"] or "").strip()
+        if blob:
+            _patient, tests = self._unpack_secure(blob)
+            return self._tests_have_results(tests)
+        try:
+            found = self.connect().execute(
+                "SELECT 1 FROM report_tests WHERE report_id = ? AND TRIM(value) <> '' LIMIT 1",
+                (int(row["id"]),),
+            ).fetchone()
+            return bool(found)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _tests_have_results(tests) -> bool:
+        for row in tests or []:
+            try:
+                if str((list(row) + ["", ""])[1] or "").strip():
+                    return True
+            except Exception:
+                continue
+        return False
+
     def _protect_existing(self, conn: sqlite3.Connection) -> None:
         """ترحيل السجلات القديمة إلى صيغة قاعدة مشتركة غير مشفّرة، مرة واحدة عند الاتصال."""
         rows = conn.execute("SELECT * FROM reports WHERE secure_blob = ''").fetchall()
@@ -548,6 +573,7 @@ class LabDatabase:
             data.pop("secure_blob", None)
             legacy_count = int(data.pop("legacy_tests_count", 0) or 0)
             data["tests_count"] = int(row["tests_count"] or 0) or legacy_count
+            data["has_results"] = self._row_has_results(row)
 
             if order == "name":
                 sort_key = ((patient.get("patient_name") or "").casefold(), -int(row["id"]))
@@ -721,6 +747,16 @@ class LabDatabase:
             data["patient_name"] = _unprotect_text(data.get("patient_name") or "")
             result.append(data)
         return result
+
+    def printed_report_ids(self) -> set:
+        """أرقام السجلات التي تمت طباعتها بنجاح (من سجل الطباعة المشترك)."""
+        try:
+            rows = self.connect().execute(
+                "SELECT DISTINCT report_id FROM print_log WHERE report_id > 0"
+            ).fetchall()
+            return {int(row[0]) for row in rows if row[0]}
+        except Exception:
+            return set()
 
     # ------------------------------------------------------------------
     # حسابات المستخدمين (تسجيل الدخول والتوثيق)

@@ -1,6 +1,294 @@
 {
   "active_template": "كيمياء الدم (Chemistry)",
   "templates": {
+    "صورة الدم الكاملة (CBC)": [
+      {
+        "name": "RBCs",
+        "ref": "3.8 - 4.8",
+        "ref_male": "4.5 - 5.5",
+        "unit": "10^6/uL",
+        "price": ""
+      },
+      {
+        "name": "Hemoglobin (Hb) (EDTA)",
+        "ref": "12 - 15",
+        "ref_male": "13 - 17",
+        "unit": "g/dL",
+        "price": ""
+      },
+      {
+        "name": "Hct",
+        "ref": "36 - 46",
+        "ref_male": "40 - 50",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "MCV",
+        "ref": "83 - 91",
+        "unit": "fL",
+        "price": ""
+      },
+      {
+        "name": "MCH",
+        "ref": "27 - 32",
+        "unit": "pg",
+        "price": ""
+      },
+      {
+        "name": "MCHC",
+        "ref": "31.5 - 34.5",
+        "unit": "g/dL",
+        "price": ""
+      },
+      {
+        "name": "RDW-SD",
+        "ref": "",
+        "unit": "fL",
+        "price": ""
+      },
+      {
+        "name": "RDW-CV",
+        "ref": "11.6 - 14",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "TLC (EDTA)",
+        "ref": "4 - 11",
+        "unit": "10^3/uL",
+        "price": ""
+      },
+      {
+        "name": "Platelets (PLT) (EDTA)",
+        "ref": "150 - 400",
+        "unit": "/cmm",
+        "price": ""
+      },
+      {
+        "name": "Neutrophils%",
+        "ref": "40 - 80",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "Lymphocytes%",
+        "ref": "20 - 40",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "Eosinophils%",
+        "ref": "1 - 6",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "Basophils%",
+        "ref": "1 - 2",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "Monocyte%",
+        "ref": "2 - 10",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "Neutrophils#",
+        "ref": "2 - 7",
+        "unit": "x10^3/ul",
+        "price": ""
+      },
+      {
+        "name": "Lymphocytes#",
+        "ref": "1 - 3",
+        "unit": "x10^3/ul",
+        "price": ""
+      },
+      {
+        "name": "Eosinophils#",
+        "ref": "0.02 - 0.5",
+        "unit": "x10^3/ul",
+        "price": ""
+      },
+      {
+        "name": "Basophils#",
+        "ref": "0.02 - 0.1",
+        "unit": "x10^3/ul",
+        "price": ""
+      },
+      {
+        "name": "Monocyte#",
+        "ref": "0.2 - 1",
+        "unit": "x10^3/ul",
+        "price": ""
+      }
+    ],
+    "كيمياء الدم (Chemistry)": [
+      {
+        "name": "Urea(Serum)",
+        "ref": "14 - 50",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Creatinine (Serum)",
+        "ref": "0.6 - 1.4",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Uric Acid(Serum)",
+        "ref": "2.6 - 6",
+        "ref_male": "3.5 - 7.2",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "ALT (Serum)",
+        "ref": "Up to 50",
+        "unit": "U/L",
+        "price": ""
+      },
+      {
+        "name": "AST (Serum)",
+        "ref": "Up to 40",
+        "unit": "U/L",
+        "price": ""
+      },
+      {
+        "name": "Bilirubin Total (Serum)",
+        "ref": "0.1 - 1.2",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Bilirubin Direct (Serum)",
+        "ref": "Up to 0.30",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Albumin(Serum)",
+        "ref": "3.5 - 5",
+        "unit": "g/dl",
+        "price": ""
+      },
+      {
+        "name": "Calcium (Total) (Serum)",
+        "ref": "8 - 10.2",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "(Na+)(Serum)",
+        "ref": "136 - 148",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "(K+)(Serum)",
+        "ref": "3.5 - 5.2",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "(Ca++)(Serum)",
+        "ref": "1.1 - 1.3",
+        "unit": "mmol/l",
+        "price": ""
+      },
+      {
+        "name": "Phosphorus (P--)",
+        "ref": "2.5 - 4.5",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "(MG)",
+        "ref": "1.7 - 2.4",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Random Blood Sugar",
+        "ref": "70 - 140",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "LDH",
+        "ref": "140 - 280",
+        "unit": "U/L",
+        "price": ""
+      },
+      {
+        "name": "CRP",
+        "ref": "< 5.0 (or < 6.0)",
+        "unit": "mg/L",
+        "price": ""
+      },
+      {
+        "name": "Triglycerides",
+        "ref": "< 150",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Total Cholesterol",
+        "ref": "< 200",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "LDL Cholesterol",
+        "ref": "< 100 (Optimal)",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "HDL Cholesterol",
+        "ref": "> 50",
+        "ref_male": "> 40",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "(ALP)",
+        "ref": "40 - 130",
+        "unit": "U/L",
+        "price": ""
+      }
+    ],
+    "السيولة (Coagulation)": [
+      {
+        "name": "Control",
+        "ref": "",
+        "unit": "Sec"
+      },
+      {
+        "name": "Prothrombin Time",
+        "ref": "10.0 - 14.3",
+        "unit": "Sec"
+      },
+      {
+        "name": "Prothrombin Concentration",
+        "ref": "70 - 120",
+        "unit": "%"
+      },
+      {
+        "name": "INR",
+        "ref": "Therapeutic Range 1.3",
+        "unit": ""
+      },
+      {
+        "name": "PTT",
+        "ref": "25 - 45",
+        "unit": ""
+      }
+    ],
     "غازات الدم (ABG)": [
       {
         "name": "pH",
@@ -91,280 +379,6 @@
         "ref": "",
         "unit": "",
         "price": ""
-      },
-      {
-        "name": "ry",
-        "ref": "",
-        "unit": "",
-        "price": ""
-      }
-    ],
-    "السيولة (Coagulation)": [
-      {
-        "name": "Control",
-        "ref": "",
-        "unit": "Sec",
-        "price": ""
-      },
-      {
-        "name": "Prothrombin Time",
-        "ref": "10 - 14.3",
-        "unit": "Sec",
-        "price": ""
-      },
-      {
-        "name": "Prothrombin Concentration",
-        "ref": "70 - 120",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "INR",
-        "ref": "Therapeutic Range 1.3",
-        "unit": "",
-        "price": ""
-      },
-      {
-        "name": "PTT",
-        "ref": "25 - 45",
-        "unit": "",
-        "price": ""
-      }
-    ],
-    "صورة الدم الكاملة (CBC)": [
-      {
-        "name": "RBCs",
-        "ref": "3.8 - 4.8",
-        "ref_male": "4.5 - 5.5",
-        "unit": "10^6/uL",
-        "price": ""
-      },
-      {
-        "name": "Hemoglobin (Hb) (EDTA)",
-        "ref": "12 - 15",
-        "ref_male": "13 - 17",
-        "unit": "g/dL",
-        "price": ""
-      },
-      {
-        "name": "Hct",
-        "ref": "36 - 46",
-        "ref_male": "40 - 50",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "MCV",
-        "ref": "83 - 91",
-        "unit": "fL",
-        "price": ""
-      },
-      {
-        "name": "MCH",
-        "ref": "27 - 32",
-        "unit": "pg",
-        "price": ""
-      },
-      {
-        "name": "MCHC",
-        "ref": "31.5 - 34.5",
-        "unit": "g/dL",
-        "price": ""
-      },
-      {
-        "name": "RDW-SD",
-        "ref": "",
-        "unit": "fL",
-        "price": ""
-      },
-      {
-        "name": "RDW-CV",
-        "ref": "11.6 - 14",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "TLC (EDTA)",
-        "ref": "4 - 11",
-        "unit": "10^3/uL",
-        "price": ""
-      },
-      {
-        "name": "Platelets (PLT) (EDTA)",
-        "ref": "150 - 400",
-        "unit": "/cmm",
-        "price": ""
-      },
-      {
-        "name": "PDW",
-        "ref": "",
-        "unit": "fL",
-        "price": ""
-      },
-      {
-        "name": "MPV",
-        "ref": "",
-        "unit": "fL",
-        "price": ""
-      },
-      {
-        "name": "P-LCR",
-        "ref": "",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "PCT",
-        "ref": "",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "Neutrophils%",
-        "ref": "40 - 80",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "Lymphocytes%",
-        "ref": "20 - 40",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "Eosinophils%",
-        "ref": "1 - 6",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "Basophils%",
-        "ref": "1 - 2",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "Monocyte%",
-        "ref": "2 - 10",
-        "unit": "%",
-        "price": ""
-      },
-      {
-        "name": "Neutrophils#",
-        "ref": "2 - 7",
-        "unit": "x10^3/ul",
-        "price": ""
-      },
-      {
-        "name": "Lymphocytes#",
-        "ref": "1 - 3",
-        "unit": "x10^3/ul",
-        "price": ""
-      },
-      {
-        "name": "Eosinophils#",
-        "ref": "0.02 - 0.5",
-        "unit": "x10^3/ul",
-        "price": ""
-      },
-      {
-        "name": "Basophils#",
-        "ref": "0.02 - 0.1",
-        "unit": "x10^3/ul",
-        "price": ""
-      },
-      {
-        "name": "Monocyte#",
-        "ref": "0.2 - 1",
-        "unit": "x10^3/ul",
-        "price": ""
-      },
-      {
-        "name": "IG#",
-        "ref": "",
-        "unit": "10^3/uL",
-        "price": ""
-      },
-      {
-        "name": "IG%",
-        "ref": "",
-        "unit": "%",
-        "price": ""
-      }
-    ],
-    "كيمياء الدم (Chemistry)": [
-      {
-        "name": "ALT (Serum)",
-        "ref": "Up to 50",
-        "unit": "U/L",
-        "price": ""
-      },
-      {
-        "name": "AST (Serum)",
-        "ref": "Up to 40",
-        "unit": "U/L",
-        "price": ""
-      },
-      {
-        "name": "Albumin(Serum)",
-        "ref": "3.5 - 5",
-        "unit": "g/dl",
-        "price": ""
-      },
-      {
-        "name": "Creatinine (Serum)",
-        "ref": "0.6 - 1.4",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "Sodium (Na+)(Serum)",
-        "ref": "136 - 148",
-        "unit": "mmol/L",
-        "price": ""
-      },
-      {
-        "name": "Potassium(K+)(Serum)",
-        "ref": "3.5 - 5.2",
-        "unit": "mmol/L",
-        "price": ""
-      },
-      {
-        "name": "Calcium (Total) (Serum)",
-        "ref": "8 - 10.2",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "CalciumIonized(Ca++)(Serum)",
-        "ref": "1.1 - 1.3",
-        "unit": "mmol/l",
-        "price": ""
-      },
-      {
-        "name": "Uric Acid(Serum)",
-        "ref": "2.6 - 6",
-        "ref_male": "3.5 - 7.2",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "Urea(Serum)",
-        "ref": "14 - 50",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "Bilirubin Total (Serum)",
-        "ref": "0.1 - 1.2",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "Bilirubin Direct (Serum)",
-        "ref": "Up to 0.30",
-        "unit": "mg/dL",
-        "price": ""
       }
     ],
     "الفيروسات (Virology)": [
@@ -403,71 +417,47 @@
         "ref": "Negative",
         "unit": "—",
         "price": ""
-      },
-      {
-        "name": "HBV/PCR Quantitative",
-        "ref": "Undetected (< Lower Limit of Detection)",
-        "unit": "IU/mL",
-        "price": ""
-      },
-      {
-        "name": "HCV - RNA by PCR Qualitative",
-        "ref": "Negative / Undetected",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "HCV- RNA Real time PCR",
-        "ref": "Undetected (< Lower Limit of Detection)",
-        "unit": "IU/mL",
-        "price": ""
-      },
-      {
-        "name": "Cytomegalo Virus (CMV) IgG",
-        "ref": "Negative: < 0.9",
-        "unit": "Index / AU/mL",
-        "price": ""
-      },
-      {
-        "name": "Cytomegalo Virus (CMV) IgM",
-        "ref": "Negative: < 0.9",
-        "unit": "Index / AU/mL",
-        "price": ""
-      },
-      {
-        "name": "EBV IgG",
-        "ref": "Negative: < 0.9",
-        "unit": "Index / U/mL",
-        "price": ""
-      },
-      {
-        "name": "EBV IgM",
-        "ref": "Negative: < 0.9",
-        "unit": "Index / U/mL",
-        "price": ""
       }
     ],
     "الأورام والهرمونات (Tumors & Hormones)": [
       {
-        "name": "Carcino-Embryonic Antigen (CEA)",
+        "name": "T4 (Free)",
+        "ref": "0.8 - 1.8",
+        "unit": "ng/dL",
+        "price": ""
+      },
+      {
+        "name": "T3 (Free)",
+        "ref": "2.3 - 4.2",
+        "unit": "pg/mL",
+        "price": ""
+      },
+      {
+        "name": "TSH",
+        "ref": "0.4 - 4",
+        "unit": "µIU/mL",
+        "price": ""
+      },
+      {
+        "name": "(CEA)",
         "ref": "Non-Smoker: < 3.0 / Smoker: < 5.0",
         "unit": "ng/mL",
         "price": ""
       },
       {
-        "name": "Cancer Antigen (CA 19-9)",
+        "name": "(CA 19-9)",
         "ref": "Up to 37",
         "unit": "U/mL",
         "price": ""
       },
       {
-        "name": "Cancer Antigen (CA 15.3)",
+        "name": "(CA 15.3)",
         "ref": "Up to 30",
         "unit": "U/mL",
         "price": ""
       },
       {
-        "name": "Cancer Antigen (CA 125)",
+        "name": "(CA 125)",
         "ref": "Up to 35",
         "unit": "U/mL",
         "price": ""
@@ -485,7 +475,7 @@
         "price": ""
       },
       {
-        "name": "Alpha Feto-Protein (AFP)",
+        "name": "(AFP)",
         "ref": "Up to 10 (Non-pregnant)",
         "unit": "ng/mL",
         "price": ""
@@ -503,76 +493,52 @@
         "price": ""
       },
       {
-        "name": "T4 (Free)",
-        "ref": "0.8 – 1.8",
-        "unit": "ng/dL",
-        "price": ""
-      },
-      {
-        "name": "T3 (Free)",
-        "ref": "2.3 – 4.2",
-        "unit": "pg/mL",
-        "price": ""
-      },
-      {
-        "name": "TSH",
-        "ref": "0.4 – 4.0",
-        "unit": "mIU/L",
-        "price": ""
-      },
-      {
-        "name": "Parathyroid Hormone (PTH)",
-        "ref": "15 – 65",
-        "unit": "pg/mL",
-        "price": ""
-      },
-      {
-        "name": "Anti Thyroglobulin Ab",
-        "ref": "< 115 (or < 40 depending on kit)",
-        "unit": "IU/mL",
+        "name": "Troponin Quantitative (Troponin I)",
+        "ref": "< 0.04",
+        "unit": "ng/mL",
         "price": ""
       },
       {
         "name": "FSH in serum",
         "ref": "Follicular 3.5–12.5, Mid 4.7–21.5, Luteal 1.7–7.7, Postmenop 25.8–134.8",
+        "ref_male": "1.5 - 12.4",
         "unit": "mIU/mL",
-        "price": "",
-        "ref_male": "1.5–12.4"
+        "price": ""
       },
       {
         "name": "LH In Serum",
         "ref": "Follicular 2.4–12.6, Mid 14–95.6, Luteal 1.0–11.4, Postmenop 7.7–58.5",
+        "ref_male": "1.7 - 8.6",
         "unit": "mIU/mL",
-        "price": "",
-        "ref_male": "1.7–8.6"
+        "price": ""
       },
       {
         "name": "Estradiol E2 In Serum",
         "ref": "Follicular 12.5–166, Mid 85.8–498, Luteal 43.8–211, Postmenop < 55",
+        "ref_male": "11 - 44",
         "unit": "pg/mL",
-        "price": "",
-        "ref_male": "11–44"
+        "price": ""
       },
       {
         "name": "Testosterone In Serum",
-        "ref": "8 – 48",
+        "ref": "8 - 48",
+        "ref_male": "249 - 836",
         "unit": "ng/dL",
-        "price": "",
-        "ref_male": "249 – 836"
+        "price": ""
       },
       {
         "name": "Free Testosterone In Serum",
-        "ref": "0.1 – 4.2",
+        "ref": "0.1 - 4.2",
+        "ref_male": "5 - 21",
         "unit": "pg/mL",
-        "price": "",
-        "ref_male": "5.0 – 21.0"
+        "price": ""
       },
       {
         "name": "Prolactin In Serum",
-        "ref": "4.8 – 23.3",
+        "ref": "4.8 - 23.3",
+        "ref_male": "4 - 15.2",
         "unit": "ng/mL",
-        "price": "",
-        "ref_male": "4.0 – 15.2"
+        "price": ""
       },
       {
         "name": "Quantitative B-Hcg",
@@ -582,37 +548,31 @@
       },
       {
         "name": "Cortisol-Pm In Serum",
-        "ref": "2.3 – 11.9",
+        "ref": "2.3 - 11.9",
         "unit": "µg/dL",
         "price": ""
       },
       {
         "name": "Cortisol-Am In Serum",
-        "ref": "6.2 – 19.4",
+        "ref": "6.2 - 19.4",
         "unit": "µg/dL",
         "price": ""
       },
       {
         "name": "Progesterone In Serum",
         "ref": "Follicular 0.1–0.9, Luteal 1.8–24",
+        "ref_male": "< 0.2",
         "unit": "ng/mL",
-        "price": "",
-        "ref_male": "< 0.2"
+        "price": ""
+      },
+      {
+        "name": "Procalcitonin",
+        "ref": "< 0.05 (Low risk of sepsis)",
+        "unit": "ng/mL",
+        "price": ""
       }
     ],
     "المزارع والحساسية (Culture & Sensitivity)": [
-      {
-        "name": "Complete Urine Analysis",
-        "ref": "Normal Physical, Chemical & Microscopic",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Complete Stool Analysis",
-        "ref": "Normal Consistency, Color & Microscopic",
-        "unit": "—",
-        "price": ""
-      },
       {
         "name": "Urine culture & sensitivity",
         "ref": "No Bacterial Growth",
@@ -654,58 +614,15 @@
         "ref": "Negative",
         "unit": "—",
         "price": ""
-      },
-      {
-        "name": "Procalcitonin",
-        "ref": "< 0.05 (Low risk of sepsis)",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "CRP",
-        "ref": "< 5.0 (or < 6.0)",
-        "unit": "mg/L",
-        "price": ""
-      },
-      {
-        "name": "Erythrocyte sedimentation rate (ESR)",
-        "ref": "0 – 20",
-        "unit": "mm/1st hr",
-        "price": "",
-        "ref_male": "0 – 15"
-      },
-      {
-        "name": "Rheumatoid Factor (RF)",
-        "ref": "< 14 (or < 20)",
-        "unit": "IU/mL",
-        "price": ""
-      },
-      {
-        "name": "ASOT",
-        "ref": "< 200",
-        "unit": "IU/mL",
-        "price": ""
-      },
-      {
-        "name": "IgG",
-        "ref": "700 – 1600",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "IgA",
-        "ref": "70 – 400",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "IgM",
-        "ref": "40 – 230",
-        "unit": "mg/dL",
-        "price": ""
       }
     ],
     "تحليل البول (Urine Analysis)": [
+      {
+        "name": "Appearance",
+        "ref": "Absent",
+        "unit": "—",
+        "price": ""
+      },
       {
         "name": "Color",
         "ref": "Yellowish",
@@ -713,14 +630,14 @@
         "price": ""
       },
       {
-        "name": "Odor",
-        "ref": "Aromatic",
+        "name": "Reaction",
+        "ref": "4.5 - 6.5 pH",
         "unit": "—",
         "price": ""
       },
       {
-        "name": "Deposit",
-        "ref": "Absent",
+        "name": "Specific Gravity",
+        "ref": "1015 - 1025",
         "unit": "—",
         "price": ""
       },
@@ -797,37 +714,7 @@
         "price": ""
       },
       {
-        "name": "Ova",
-        "ref": "Absent",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Spermatozoa",
-        "ref": "Absent",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Mucus",
-        "ref": "Absent",
-        "unit": "—",
-        "price": ""
-      },
-      {
         "name": "Urine Artifacts",
-        "ref": "Absent",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Fungi",
-        "ref": "Absent",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Bacteria",
         "ref": "Absent",
         "unit": "—",
         "price": ""
@@ -839,18 +726,6 @@
         "price": ""
       },
       {
-        "name": "Reaction",
-        "ref": "4.5 - 6.5 pH",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Specific Gravity",
-        "ref": "1015 - 1025",
-        "unit": "—",
-        "price": ""
-      },
-      {
         "name": "Epithelial Cells",
         "ref": "Few / HPF",
         "unit": "—",
@@ -858,6 +733,12 @@
       },
       {
         "name": "Crystals",
+        "ref": "Absent",
+        "unit": "—",
+        "price": ""
+      },
+      {
+        "name": "Other",
         "ref": "Absent",
         "unit": "—",
         "price": ""

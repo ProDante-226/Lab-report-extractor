@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import re
@@ -64,6 +65,33 @@ from tests_library import NEW_TEMPLATE_NAMES, TEST_LIBRARY, template_items
 
 
 # ============================================================
+# ألوان صفوف سجل البيانات — غيّر قيم الألوان هنا فقط
+# ============================================================
+RESULTS_PRINTED_BG = "#6E4378"       # خلفية صف النتائج المطبوعة
+RESULTS_PRINTED_FG = "#EAF4FF"       # لون نص صف النتائج المطبوعة
+RESULTS_ENTERED_BG = "#464955"       # خلفية صف النتائج المسجلة غير المطبوعة
+RESULTS_ENTERED_FG = "#FFF3E6"       # لون نص صف النتائج غير المطبوعة
+RESULTS_ORDER_BG = "#2B2B2B"         # خلفية طلب بلا نتائج
+RESULTS_ORDER_FG = "#E6E6E6"         # لون نص طلب بلا نتائج
+RESULTS_SEPARATOR_BG = "#24272C"     # خلفية الخط الفاصل بين المرضى
+RESULTS_SEPARATOR_FG = "#59616C"     # لون شرطات الخط الفاصل
+RESULTS_ENTERED_LEGEND = "#B98256"   # لون مفتاح «غير مطبوع» أسفل الجدول
+RESULTS_PRINTED_LEGEND = "#4C9BE0"   # لون مفتاح «مطبوع» أسفل الجدول
+
+
+# ============================================================
+# ألوان قيم النتائج في جدول مقارنة «سجل المريض» — غيّر القيم هنا فقط
+# ============================================================
+RESULT_HIGH_BG = "#D3B37C"        # خلفية النتيجة الأعلى من الرفرنس
+RESULT_HIGH_FG = "#1A1025"        # لون نص النتيجة الأعلى من الرفرنس
+RESULT_VERY_HIGH_BG = "#C0392B"   # خلفية النتيجة الأعلى جدًا (أعلى من ضعف المدى)
+RESULT_VERY_HIGH_FG = "#FFFFFF"   # لون نص النتيجة الأعلى جدًا
+RESULT_LOW_BG = "#5489AC"         # خلفية النتيجة الأقل من الرفرنس
+RESULT_LOW_FG = "#FFFFFF"         # لون نص النتيجة الأقل من الرفرنس
+RESULT_VERY_HIGH_RATIO = 1.0      # حد «أعلى جدًا»: مقدار التجاوز ÷ مدى الرفرنس
+
+
+# ============================================================
 # الإعدادات العامة
 # ============================================================
 if getattr(sys, "frozen", False):
@@ -108,7 +136,7 @@ DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
 APP_NAME = "LabSync"
-APP_VERSION = "1.16"
+APP_VERSION = "1.22"
 
 # واجهة البرنامج: ويندوز (Tk) يشكّل العربية ويضبط اتجاهها تلقائيًا، لذلك الافتراضي False.
 # إذا ظهرت الحروف العربية منفصلة أو معكوسة في الواجهة غيّرها إلى True.
@@ -448,6 +476,7 @@ ALWAYS_RESTORE = [
     "صورة الدم الكاملة (CBC)",
     "كيمياء الدم (Chemistry)",
     "السيولة (Coagulation)",
+    "غازات الدم (ABG)",
 ] + list(NEW_TEMPLATE_NAMES)
 # True = إرجاع هذه القوالب لحالتها الأصلية في كل تشغيل (يلغي تعديلاتك عليها)
 FORCE_RESET_DEFAULTS = False
@@ -477,18 +506,29 @@ DEFAULT_CONFIG = {
             {"name": "Monocyte#", "ref": "0.20 - 1.00", "unit": "x10^3/ul"},
         ],
         "كيمياء الدم (Chemistry)": [
+            {"name": "Urea(Serum)", "ref": "14.0 - 50.0", "unit": "mg/dL"},
+            {"name": "Creatinine (Serum)", "ref": "0.60 - 1.40", "unit": "mg/dL"},
+            {"name": "Uric Acid(Serum)", "ref": "2.6 - 6.0", "ref_male": "3.5 - 7.2", "unit": "mg/dL"},
             {"name": "ALT (Serum)", "ref": "Up to 50", "unit": "U/L"},
             {"name": "AST (Serum)", "ref": "Up to 40", "unit": "U/L"},
-            {"name": "Albumin(Serum)", "ref": "3.5 - 5.0", "unit": "g/dl"},
-            {"name": "Creatinine (Serum)", "ref": "0.60 - 1.40", "unit": "mg/dL"},
-            {"name": "Sodium (Na+)(Serum)", "ref": "136.0 - 148.0", "unit": "mmol/L"},
-            {"name": "Potassium(K+)(Serum)", "ref": "3.5 - 5.2", "unit": "mmol/L"},
-            {"name": "Calcium (Total) (Serum)", "ref": "8.00 - 10.20", "unit": "mg/dL"},
-            {"name": "CalciumIonized(Ca++)(Serum)", "ref": "1.10 - 1.30", "unit": "mmol/l"},
-            {"name": "Uric Acid(Serum)", "ref": "2.6 - 6.0", "ref_male": "3.5 - 7.2", "unit": "mg/dL"},
-            {"name": "Urea(Serum)", "ref": "14.0 - 50.0", "unit": "mg/dL"},
             {"name": "Bilirubin Total (Serum)", "ref": "0.10 - 1.20", "unit": "mg/dL"},
             {"name": "Bilirubin Direct (Serum)", "ref": "Up to 0.30", "unit": "mg/dL"},
+            {"name": "Albumin(Serum)", "ref": "3.5 - 5.0", "unit": "g/dl"},
+            {"name": "Calcium (Total) (Serum)", "ref": "8.00 - 10.20", "unit": "mg/dL"},
+            {"name": "(Na+)(Serum)", "ref": "136.0 - 148.0", "unit": "mmol/L"},
+            {"name": "(K+)(Serum)", "ref": "3.5 - 5.2", "unit": "mmol/L"},
+            {"name": "(Ca++)(Serum)", "ref": "1.10 - 1.30", "unit": "mmol/l"},
+            {"name": 'Phosphorus (P--)', "ref": '2.5 – 4.5', "unit": 'mg/dL'},
+            {"name": '(MG)', "ref": '1.7 – 2.4', "unit": 'mg/dL'},
+            {"name": 'Random Blood Sugar', "ref": '70 – 140', "unit": 'mg/dL'},
+            {"name": 'LDH', "ref": '140 – 280', "unit": 'U/L'},
+            {"name": 'CRP', "ref": '< 5.0 (or < 6.0)', "unit": 'mg/L'},
+            {"name": 'Triglycerides', "ref": '< 150', "unit": 'mg/dL'},
+            {"name": 'Total Cholesterol', "ref": '< 200', "unit": 'mg/dL'},
+            {"name": 'LDL Cholesterol', "ref": '< 100 (Optimal)', "unit": 'mg/dL'},
+            {"name": 'HDL Cholesterol', "ref": '> 50', "ref_male": '> 40', "unit": 'mg/dL'},
+            {"name": '(ALP)', "ref": '40 – 130', "unit": 'U/L'},
+
         ],
         "غازات الدم (ABG)": [
             {"name": "pH", "ref": "7.35 - 7.45", "unit": ""},
@@ -531,13 +571,7 @@ CBC_TEMPLATE_NAME = "صورة الدم الكاملة (CBC)"
 # تحاليل شاشة جهاز العدّ الدموي (الاسم والوحدة كما تظهر على الجهاز؛ الرفرنس رينج فارغ ليُكمَّل يدويًا)
 # كل عنصر: (اسم التحليل الذي يُدرج بعده، بيانات التحليل). المرتكز None = في نهاية القائمة
 CBC_EXTRAS = [
-    ("MCHC", {"name": "RDW-SD", "ref": "", "unit": "fL"}),
-    ("Platelets (PLT) (EDTA)", {"name": "PDW", "ref": "", "unit": "fL"}),
-    ("PDW", {"name": "MPV", "ref": "", "unit": "fL"}),
-    ("MPV", {"name": "P-LCR", "ref": "", "unit": "%"}),
-    ("P-LCR", {"name": "PCT", "ref": "", "unit": "%"}),
-    (None, {"name": "IG#", "ref": "", "unit": "10^3/uL"}),
-    (None, {"name": "IG%", "ref": "", "unit": "%"}),
+    ("MCHC", {"name": "RDW-SD", "ref": "", "unit": "fL"})
 ]
 
 
@@ -616,6 +650,130 @@ def save_config_to_disk(config_data: dict):
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp_path, CONFIG_FILE)
+
+
+# ------------------------------------------------------------------
+# جلسة الدخول المحفوظة («البقاء متصلاً»)
+# كلمة المرور تُشفَّر بـ DPAPI الخاص بحساب ويندوز الحالي، ولا تُحفظ نصًا صريحًا.
+# الملف منفصل عن إعدادات القوالب وعن قاعدة البيانات المشتركة.
+# ------------------------------------------------------------------
+def login_session_file() -> str:
+    return os.path.join(BASE_DIR, "login_session.json")
+
+
+def _dpapi_protect(text: str) -> str:
+    """تشفير نص لحساب ويندوز الحالي وإرجاعه base64."""
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [
+            ("cbData", wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
+        ]
+
+    data = str(text or "").encode("utf-8")
+    buffer = ctypes.create_string_buffer(data, len(data))
+    blob_in = DATA_BLOB(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
+    blob_out = DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptProtectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB), ctypes.c_wchar_p, ctypes.POINTER(DATA_BLOB),
+        ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+    ]
+    crypt32.CryptProtectData.restype = wintypes.BOOL
+    if not crypt32.CryptProtectData(
+        ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)
+    ):
+        raise OSError("تعذر تشفير جلسة الدخول.")
+    try:
+        protected = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+    return base64.b64encode(protected).decode("ascii")
+
+
+def _dpapi_unprotect(token: str) -> str:
+    """فك تشفير نص أنشأه حساب ويندوز الحالي عبر DPAPI."""
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [
+            ("cbData", wintypes.DWORD),
+            ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
+        ]
+
+    raw = base64.b64decode(str(token or "").encode("ascii"))
+    buffer = ctypes.create_string_buffer(raw, len(raw))
+    blob_in = DATA_BLOB(len(raw), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
+    blob_out = DATA_BLOB()
+    crypt32 = ctypes.windll.crypt32
+    kernel32 = ctypes.windll.kernel32
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB), ctypes.POINTER(ctypes.c_wchar_p),
+        ctypes.POINTER(DATA_BLOB), ctypes.c_void_p, ctypes.c_void_p,
+        wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+    ]
+    crypt32.CryptUnprotectData.restype = wintypes.BOOL
+    if not crypt32.CryptUnprotectData(
+        ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)
+    ):
+        raise OSError("تعذر فك تشفير جلسة الدخول.")
+    try:
+        data = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    finally:
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        kernel32.LocalFree(ctypes.cast(blob_out.pbData, ctypes.c_void_p))
+    return data.decode("utf-8")
+
+
+def save_login_session(username: str, password: str) -> bool:
+    """حفظ جلسة «البقاء متصلاً» محليًا. يرجع False إذا تعذر الحفظ."""
+    try:
+        payload = {
+            "username": str(username or "").strip(),
+            "password": _dpapi_protect(password or ""),
+        }
+        path = login_session_file()
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        return True
+    except Exception:
+        return False
+
+
+def load_login_session():
+    """قراءة جلسة محفوظة. يرجع dict أو None."""
+    try:
+        with open(login_session_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return None
+        username = str(data.get("username") or "").strip()
+        encrypted = str(data.get("password") or "")
+        if not username or not encrypted:
+            return None
+        return {"username": username, "password": _dpapi_unprotect(encrypted)}
+    except Exception:
+        return None
+
+
+def clear_login_session():
+    """حذف جلسة الدخول المحفوظة (عند تسجيل الخروج أو فشل التحقق)."""
+    try:
+        os.remove(login_session_file())
+    except OSError:
+        pass
+
 
 
 # ------------------------------------------------------------------
@@ -1729,6 +1887,10 @@ ORDER_OPTIONS = {
 
 DEFAULT_ORDER_LABEL = "الأحدث أولًا"
 TEMPLATE_FILTER_ALL = "كل القوالب"
+RESULTS_STATUS_ALL = "الكل"
+RESULTS_STATUS_PRINTED = "المطبوعة"
+RESULTS_STATUS_UNPRINTED = "غير المطبوعة"
+RESULTS_STATUS_UNREGISTERED = "غير المسجلة"
 
 PRINT_TYPE_LABELS = {value: key for key, value in PRINT_TYPE_NAMES.items()}
 
@@ -1745,12 +1907,21 @@ def build_reports_pdf(output_path: str, records, print_type: str = "result",
             patient["created_at"] = rec.get("created_at", "")
             if print_type in ("result_invoice", "result"):
                 part = os.path.join(tmpdir, f"{i}_result.pdf")
-                result_rows = [tuple(row)[:4] for row in (rec.get("rows") or [])]
+                # سجلات الطلب قد تحتوي تحاليل بلا نتائج؛ لا نطبع صفوفًا فارغة
+                printed_rows = [
+                    row for row in (rec.get("rows") or [])
+                    if str((list(row) + ["", ""])[1] or "").strip()
+                ]
+                result_rows = [tuple(row)[:4] for row in printed_rows]
                 generate_cbc_pdf(part, patient, template, result_rows)
                 parts.append(part)
             if print_type in ("result_invoice", "invoice"):
                 part = os.path.join(tmpdir, f"{i}_invoice.pdf")
-                generate_invoice_pdf(part, patient, template, rec.get("rows") or [])
+                invoice_rows = [
+                    row for row in (rec.get("rows") or [])
+                    if str((list(row) + ["", ""])[1] or "").strip()
+                ]
+                generate_invoice_pdf(part, patient, template, invoice_rows)
                 parts.append(part)
 
         if not parts:
@@ -1993,10 +2164,12 @@ class AuditLogWindow(ctk.CTkToplevel):
 class LoginWindow(ctk.CTkToplevel):
     """تسجيل الدخول وإنشاء حساب وتعديل الحساب وتغيير كلمة المرور."""
 
-    def __init__(self, parent, db):
+    def __init__(self, parent, db, modal: bool = False):
         super().__init__(parent)
         self.parent = parent
         self.db = db
+        self.modal = bool(modal)
+        self._allow_close = False
         self.title(T("تسجيل الدخول / إدارة الحساب"))
         self.geometry("470x660")
         self.minsize(440, 600)
@@ -2005,6 +2178,20 @@ class LoginWindow(ctk.CTkToplevel):
         self.after(100, self.lift)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self._build_ui()
+        if self.modal:
+            # نافذة إلزامية عند بدء التشغيل: تمنع التعامل مع البرنامج قبل الدخول
+            self.after(120, self._activate_modal)
+
+    def _activate_modal(self):
+        try:
+            self.transient(self.parent)
+            self.grab_set()
+            self.lift()
+            self.focus_force()
+            self.login_pass.focus_set()
+        except Exception:
+            pass
+
 
     def _entry(self, master, label, show=None, value=""):
         ctk.CTkLabel(master, text=label, font=F(12, True), anchor="w").pack(fill="x", padx=16, pady=(10, 2))
@@ -2037,6 +2224,18 @@ class LoginWindow(ctk.CTkToplevel):
         self.login_pass.bind("<Return>", lambda _e: self.do_login())
         ctk.CTkButton(login_tab, text=T("دخول"), height=36, font=F(13, True),
                       command=self.do_login).pack(fill="x", padx=16, pady=(18, 6))
+        # «البقاء متصلاً»: تُحفظ الجلسة محليًا بعد دخول ناجح وتُستعاد عند التشغيل التالي
+        self.remember_login = tk.BooleanVar(value=False)
+        try:
+            ctk.CTkCheckBox(
+                login_tab,
+                text=T("البقاء متصلاً بالحساب بعد إغلاق البرنامج وفتحه"),
+                variable=self.remember_login,
+                font=F(11),
+                checkbox_width=20, checkbox_height=20,
+            ).pack(fill="x", padx=16, pady=(4, 2))
+        except Exception:
+            pass
         if current:
             ctk.CTkButton(login_tab, text=T("تسجيل الخروج من الحساب الحالي"), height=32,
                           font=F(12), fg_color="#8B2635", hover_color="#641B26",
@@ -2104,6 +2303,20 @@ class LoginWindow(ctk.CTkToplevel):
             self.login_status.configure(text=T(msg))
             messagebox.showerror(T("تعذر الدخول"), T(msg), parent=self)
             return
+        keep = False
+        try:
+            keep = bool(self.remember_login.get())
+        except Exception:
+            keep = False
+        if keep:
+            if not save_login_session(user.get("username", ""), self.login_pass.get()):
+                messagebox.showwarning(
+                    T("البقاء متصلاً"),
+                    T("تم تسجيل الدخول، لكن تعذر حفظ الجلسة على هذا الجهاز."),
+                    parent=self,
+                )
+        else:
+            clear_login_session()
         self.parent.apply_login(user)
         messagebox.showinfo(T("تم الدخول"), T(f"مرحبًا {user['username']}"), parent=self)
         self.on_close()
@@ -2113,9 +2326,15 @@ class LoginWindow(ctk.CTkToplevel):
             return
         if not messagebox.askyesno(T("تسجيل الخروج"), T("هل تريد تسجيل الخروج من الحساب الحالي؟"), parent=self):
             return
+        self._allow_close = True
         self.parent.apply_login(None)
+        clear_login_session()
         messagebox.showinfo(T("تم الخروج"), T("تم تسجيل الخروج."), parent=self)
         self.on_close()
+        try:
+            self.parent.after(150, lambda: self.parent.open_login(modal=True))
+        except Exception:
+            pass
 
     def do_create(self):
         if self.create_pass.get() != self.create_pass2.get():
@@ -2173,12 +2392,38 @@ class LoginWindow(ctk.CTkToplevel):
         self.on_close()
 
     def on_close(self):
+        logged_in = bool((self.parent.current_user or {}).get("username"))
+        closing_app = bool(getattr(self.parent, "_closing", False))
+        # نافذة الدخول الإلزامية: لا يمكن إغلاقها والمتابعة دون حساب
+        if self.modal and not logged_in and not self._allow_close and not closing_app:
+            if not messagebox.askyesno(
+                T("تسجيل الدخول"),
+                T("لا يمكن استخدام البرنامج بدون تسجيل الدخول.\nهل تريد إغلاق البرنامج؟"),
+                parent=self,
+            ):
+                return
+        try:
+            self.grab_release()
+        except Exception:
+            pass
         try:
             if getattr(self.parent, "_login_win", None) is self:
                 self.parent._login_win = None
+            # إغلاق نافذة الدخول دون تسجيل دخول يلغي أي إجراء كان ينتظر الحساب
+            if not logged_in:
+                self.parent._after_login = None
         except Exception:
             pass
         self.destroy()
+        # إغلاق البرنامج من نافذة الدخول الإلزامية
+        if self.modal and not logged_in and not self._allow_close and not closing_app:
+            try:
+                self.parent._on_app_close()
+            except Exception:
+                try:
+                    self.parent.destroy()
+                except Exception:
+                    pass
 
 
 # ============================================================
@@ -2336,19 +2581,30 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         self.detail_title.pack(fill="x", padx=6, pady=(0, 4))
         detail_box = ctk.CTkFrame(detail_frame, fg_color="transparent")
         detail_box.pack(fill="both", expand=True)
-        detail_box.grid_rowconfigure(0, weight=1)
+        detail_box.grid_rowconfigure(0, weight=0)
+        detail_box.grid_rowconfigure(1, weight=1)
         detail_box.grid_columnconfigure(0, weight=1)
+
+        # رأس الأعمدة (التواريخ) في Canvas مستقل وثابت، والصفوف وحدها هي التي تتحرك
+        self.compare_header_canvas = tk.Canvas(
+            detail_box, bg="#2B2B2B", highlightthickness=0, bd=0,
+            height=self.COMPARE_HEADER_H, xscrollincrement=20,
+        )
+        self.compare_header_canvas.grid(row=0, column=0, sticky="ew")
         self.compare_canvas = tk.Canvas(
             detail_box, bg="#2B2B2B", highlightthickness=0, bd=0,
             xscrollincrement=20, yscrollincrement=20,
         )
-        self.compare_canvas.grid(row=0, column=0, sticky="nsew")
+        self.compare_canvas.grid(row=1, column=0, sticky="nsew")
         dvsb = ttk.Scrollbar(detail_box, orient="vertical", command=self.compare_canvas.yview)
-        dvsb.grid(row=0, column=1, sticky="ns")
-        dhsb = ttk.Scrollbar(detail_box, orient="horizontal", command=self.compare_canvas.xview)
-        dhsb.grid(row=1, column=0, sticky="ew")
+        dvsb.grid(row=1, column=1, sticky="ns")
+        dhsb = ttk.Scrollbar(detail_box, orient="horizontal", command=self._compare_xview)
+        dhsb.grid(row=2, column=0, sticky="ew")
         self.compare_canvas.configure(yscrollcommand=dvsb.set, xscrollcommand=dhsb.set)
+        self.compare_header_canvas.bind("<MouseWheel>", self._on_compare_wheel)
         self.compare_canvas.bind("<MouseWheel>", self._on_compare_wheel)
+        # العجلة فوق أي جزء من النافذة تمرّر جدول النتائج للأسفل/الأعلى
+        self.bind("<MouseWheel>", self._on_window_wheel, add="+")
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.pack(fill="x", padx=14, pady=(0, 12))
@@ -2371,7 +2627,8 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         ).pack(side="right", padx=5)
 
     def _main_app(self):
-        return getattr(self.parent, "parent", None)
+        parent = getattr(self, "parent", None)
+        return getattr(parent, "parent", None) or parent
 
     def _log(self, message: str):
         try:
@@ -2434,6 +2691,9 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         except Exception as exc:
             messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل المريض:\n{exc}"), parent=self)
             return
+
+        # لا نعرض في سجل المريض إلا السجلات التي حُفظت لها نتائج فعلية
+        all_records = [rec for rec in all_records if rec.get("has_results")]
 
         if not all_records:
             self._all_records = []
@@ -2591,7 +2851,8 @@ class PatientHistoryWindow(ctk.CTkToplevel):
                 if name and name not in names:
                     names.append(name)
 
-        # قيم كل سجل مجمّعة بالاسم
+        # قيم كل سجل مجمّعة بالاسم + المدى المرجعي المعروض لكل تحليل
+        ref_by_name = {}
         value_maps = []
         for r in group:
             values_by_name = {}
@@ -2601,6 +2862,8 @@ class PatientHistoryWindow(ctk.CTkToplevel):
                 name = str(row[0] or "").strip()
                 if not name:
                     continue
+                if name not in ref_by_name:
+                    ref_by_name[name] = row[2] if len(row) > 2 else ""
                 value = row[1] if len(row) > 1 else ""
                 current = values_by_name.get(name)
                 if current is None or (not str(current).strip() and str(value).strip()):
@@ -2618,7 +2881,7 @@ class PatientHistoryWindow(ctk.CTkToplevel):
             for r, label in zip(group, base_labels)
         ]
 
-        self._draw_compare_table(names, value_maps, date_labels)
+        self._draw_compare_table(names, value_maps, date_labels, ref_by_name)
 
         try:
             self.detail_title.configure(
@@ -2648,41 +2911,108 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         except Exception:
             return text[: max(1, int(max_width) // 7)]
 
-    def _draw_compare_table(self, names, value_maps, date_labels):
-        """رسم الجدول بأعمدة ثابتة العرض وخطوط فاصلة بين كل يوم."""
-        cv = self.compare_canvas
-        cv.delete("all")
-        test_w = self.COMPARE_TEST_W
-        date_w = self.COMPARE_DATE_W
-        row_h = self.COMPARE_ROW_H
-        header_h = self.COMPARE_HEADER_H
-        days = len(date_labels)
-        total_w = test_w + date_w * days
-        rows = names or []
-        total_h = header_h + row_h * max(1, len(rows))
+    @staticmethod
+    def _numeric_value(value):
         try:
-            cell_font = tkfont.Font(family="Tahoma", size=10)
-            head_font = tkfont.Font(family="Tahoma", size=10, weight="bold")
-        except Exception:
-            cell_font = head_font = None
-        cv.configure(scrollregion=(0, 0, total_w + 2, total_h + 2))
+            return float(str(value).replace(",", ".").strip())
+        except (TypeError, ValueError):
+            return None
 
-        # رؤوس الأعمدة: التحليل + التواريخ (الأحدث أولًا)
+    @classmethod
+    def _ref_bounds(cls, ref):
+        """يرجع (الأدنى، الأعلى) للمدى المرجعي إن كان رقميًا."""
+        text = str(ref or "").strip()
+        if not text:
+            return None
+        parts = split_ref(text)
+        if parts:
+            try:
+                return float(parts[0]), float(parts[1])
+            except (TypeError, ValueError):
+                return None
+        m = re.match(r"(?i)^up\s*to\s*([\d.]+)$", text)
+        if m:
+            try:
+                return None, float(m.group(1))
+            except ValueError:
+                return None
+        return None
+
+    @classmethod
+    def _high_cell_colors(cls, value, ref):
+        """تلوين القيمة بثلاث حالات: أقل من الرفرنس، أعلى منه، أو أعلى جدًا."""
+        v = cls._numeric_value(value)
+        bounds = cls._ref_bounds(ref)
+        if v is None or bounds is None:
+            return None, "#E6E6E6"
+        lo, hi = bounds
+        # أقل من الحد الأدنى للمدى المرجعي
+        if lo is not None and v < lo:
+            return RESULT_LOW_BG, RESULT_LOW_FG
+        # داخل المدى أو بلا حد أعلى
+        if hi is None or v <= hi:
+            return None, "#E6E6E6"
+        if lo is None:
+            span = max(abs(hi) * 0.25, 1.0)
+        else:
+            span = hi - lo
+            if span <= 0:
+                span = max(abs(hi) * 0.1, 1.0)
+        ratio = (v - hi) / span
+        # تجاوز كبير لدرجة «أعلى جدًا»
+        if ratio > RESULT_VERY_HIGH_RATIO:
+            return RESULT_VERY_HIGH_BG, RESULT_VERY_HIGH_FG
+        return RESULT_HIGH_BG, RESULT_HIGH_FG
+
+    def _draw_compare_header(self, date_labels, total_w):
+        """رأس ثابت (لا يتحرك مع التمرير الرأسي) يحتوي أسماء التحاليل والتواريخ."""
+        cv = self.compare_header_canvas
+        cv.delete("all")
+        header_h = self.COMPARE_HEADER_H
+        cv.configure(scrollregion=(0, 0, total_w + 2, header_h))
         cv.create_rectangle(0, 0, total_w, header_h, fill="#1F4E78", outline="")
         cv.create_text(
             10, header_h / 2, text=T("التحليل"), anchor="w", fill="#FFFFFF",
             font=("Tahoma", 10, "bold"),
         )
         for i, label in enumerate(date_labels):
-            x0 = test_w + i * date_w
+            x0 = self.COMPARE_TEST_W + i * self.COMPARE_DATE_W
             cv.create_text(
-                x0 + date_w / 2, header_h / 2, text=label, fill="#FFFFFF",
-                font=("Tahoma", 10, "bold"),
+                x0 + self.COMPARE_DATE_W / 2, header_h / 2, text=label,
+                fill="#FFFFFF", font=("Tahoma", 10, "bold"),
             )
+        line_color = "#6B7280"
+        for i in range(len(date_labels) + 1):
+            x = self.COMPARE_TEST_W + i * self.COMPARE_DATE_W
+            cv.create_line(x, 0, x, header_h, fill=line_color)
+        cv.create_line(self.COMPARE_TEST_W, 0, self.COMPARE_TEST_W, header_h,
+                       fill="#1F4E78", width=2)
+        cv.create_rectangle(0, 0, total_w, header_h, outline="#1F4E78")
+        cv.xview_moveto(0)
+
+    def _draw_compare_table(self, names, value_maps, date_labels, ref_by_name=None):
+        """رسم الصفوف فقط في Canvas متحرك، مع تثبيت رأس الأعمدة في الأعلى."""
+        ref_by_name = ref_by_name or {}
+        cv = self.compare_canvas
+        cv.delete("all")
+        test_w = self.COMPARE_TEST_W
+        date_w = self.COMPARE_DATE_W
+        row_h = self.COMPARE_ROW_H
+        days = len(date_labels)
+        total_w = test_w + date_w * days
+        rows = names or []
+        total_h = row_h * max(1, len(rows))
+        try:
+            cell_font = tkfont.Font(family="Tahoma", size=10)
+            head_font = tkfont.Font(family="Tahoma", size=10, weight="bold")
+        except Exception:
+            cell_font = head_font = None
+        cv.configure(scrollregion=(0, 0, total_w + 2, total_h + 2))
+        self._draw_compare_header(date_labels, total_w)
 
         if rows:
             for r, name in enumerate(rows):
-                y0 = header_h + r * row_h
+                y0 = r * row_h
                 if r % 2 == 1:
                     cv.create_rectangle(0, y0, total_w, y0 + row_h, fill="#313131", outline="")
                 shown = self._fit_text(name, test_w - 14, cell_font or head_font)
@@ -2691,17 +3021,21 @@ class PatientHistoryWindow(ctk.CTkToplevel):
                     font=("Tahoma", 10),
                 )
                 for i in range(days):
-                    value = self._fit_text(
-                        value_maps[i].get(name, ""), date_w - 10, cell_font
-                    )
+                    raw_value = value_maps[i].get(name, "")
+                    value = self._fit_text(raw_value, date_w - 10, cell_font)
                     x0 = test_w + i * date_w
+                    bg, fg = self._high_cell_colors(raw_value, ref_by_name.get(name, ""))
+                    if bg:
+                        cv.create_rectangle(
+                            x0, y0, x0 + date_w, y0 + row_h, fill=bg, outline=""
+                        )
                     cv.create_text(
-                        x0 + date_w / 2, y0 + row_h / 2, text=value, fill="#E6E6E6",
+                        x0 + date_w / 2, y0 + row_h / 2, text=value, fill=fg,
                         font=("Tahoma", 10),
                     )
         else:
             cv.create_text(
-                total_w / 2, header_h + row_h / 2, text=T("لا توجد نتائج"),
+                total_w / 2, row_h / 2, text=T("لا توجد نتائج"),
                 fill="#9AA0A6", font=("Tahoma", 10),
             )
 
@@ -2712,12 +3046,21 @@ class PatientHistoryWindow(ctk.CTkToplevel):
             x = test_w + i * date_w
             cv.create_line(x, 0, x, total_h, fill=line_color)
         for r in range(len(rows) + 1):
-            y = header_h + r * row_h
+            y = r * row_h
             cv.create_line(0, y, total_w, y, fill=line_color)
         cv.create_line(test_w, 0, test_w, total_h, fill=border_color, width=2)
         cv.create_rectangle(0, 0, total_w, total_h, outline=border_color)
         cv.xview_moveto(0)
         cv.yview_moveto(0)
+        self.compare_header_canvas.xview_moveto(0)
+
+    def _compare_xview(self, *args):
+        """تمرير أفقي متزامن بين رأس الجدول وصفوفه."""
+        try:
+            self.compare_canvas.xview(*args)
+            self.compare_header_canvas.xview(*args)
+        except Exception:
+            pass
 
     def _on_compare_wheel(self, event):
         try:
@@ -2726,6 +3069,17 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         except Exception:
             pass
         return "break"
+
+    def _on_window_wheel(self, event):
+        """تمرير جدول النتائج بالعجلة فوق أي جزء من النافذة، مع ترك قائمة السجلات اليسرى تعمل طبيعيًا."""
+        try:
+            widget_path = str(event.widget)
+            tree_path = str(self.tree)
+            if widget_path == tree_path or widget_path.startswith(tree_path + "."):
+                return None
+        except Exception:
+            pass
+        return self._on_compare_wheel(event)
 
     def preview_selected(self):
         rec = self._selected_record()
@@ -2801,21 +3155,15 @@ class PatientHistoryWindow(ctk.CTkToplevel):
 
 
 # ============================================================
-# نافذة سجل النتائج (قاعدة البيانات)
+# صفحة سجل البيانات (قاعدة البيانات)
 # ============================================================
-class ResultsLogWindow(ctk.CTkToplevel):
-    """سجل النتائج المحفوظة: يفتح افتراضيًا على نتائج اليوم مع بحث ونطاق تاريخ وترتيب."""
+class ResultsLogPage(ctk.CTkFrame):
+    """صفحة سجل البيانات المحفوظة داخل صفحة تسجيل النتائج: بحث ونطاق تاريخ وترتيب."""
 
-    def __init__(self, parent, db):
-        super().__init__(parent)
+    def __init__(self, master, parent, db):
+        super().__init__(master, fg_color="transparent")
         self.parent = parent
         self.db = db
-        self.title(T("سجل النتائج المحفوظة"))
-        self.geometry("1180x720")
-        self.minsize(1000, 540)
-        register_child_window(self)
-        set_window_icon(self)
-        self.after(100, self.lift)
         self._records: dict = {}
         self._checked: set[str] = set()
         self._print_log_win = None
@@ -2830,10 +3178,8 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self.date_from_var.set(today)
         self.date_to_var.set(today)
         self._last_db_mtime = None
-        # نعرض النافذة أولًا ثم نحمّل السجلات، حتى لا تبدو الواجهة متجمدة على الشبكة
-        self.after(10, self.refresh)
+        # التحميل يتم عند فتح التبويب (من _on_main_tab_changed) لتجنب قراءة الشبكة مرتين
         self._schedule_auto_refresh()
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ---------- تحديث تلقائي ----------
     AUTO_REFRESH_MS = 5 * 60 * 1000
@@ -2855,8 +3201,8 @@ class ResultsLogWindow(ctk.CTkToplevel):
     def _auto_refresh(self):
         self._auto_refresh_job = None
         try:
-            # لا نُحدّث نافذة مصغّرة/مخفية، ولا نعيد البناء إن لم تتغير القاعدة
-            if not self.winfo_viewable() or self.state() == "iconic":
+            # لا نُحدّث صفحة مخفية/غير ظاهرة، ولا نعيد البناء إن لم تتغير القاعدة
+            if not self.winfo_viewable() or self.winfo_toplevel().state() == "iconic":
                 self._schedule_auto_refresh()
                 return
             mtime = self._db_mtime()
@@ -2865,7 +3211,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
                 return
             selected = set(self.tree.selection())
             self.refresh()
-            keep = tuple(iid for iid in selected if self.tree.exists(iid))
+            keep = tuple(iid for iid in selected if str(iid).isdigit() and self.tree.exists(iid))
             if keep:
                 self.tree.selection_set(keep)
                 self._sync_checks_to_selection()
@@ -2931,6 +3277,16 @@ class ResultsLogWindow(ctk.CTkToplevel):
             command=lambda _v: self.refresh(),
         )
         self.template_combo.pack(side="left", padx=4)
+
+        ctk.CTkLabel(filter_row, text=T("عرض النتائج:"), font=F(12, True)).pack(side="left", padx=(16, 4))
+        self.status_var = tk.StringVar(value=RESULTS_STATUS_ALL)
+        ctk.CTkComboBox(
+            filter_row,
+            values=[RESULTS_STATUS_ALL, RESULTS_STATUS_PRINTED,
+                    RESULTS_STATUS_UNPRINTED, RESULTS_STATUS_UNREGISTERED],
+            variable=self.status_var, width=160, font=F(12), dropdown_font=F(12),
+            command=lambda _v: self.refresh(),
+        ).pack(side="left", padx=4)
 
         ctk.CTkLabel(filter_row, text=T("ترتيب حسب:"), font=F(12, True)).pack(side="left", padx=(16, 4))
         self.order_var = tk.StringVar(value=DEFAULT_ORDER_LABEL)
@@ -3002,11 +3358,12 @@ class ResultsLogWindow(ctk.CTkToplevel):
         )
         style.map("Lab.Treeview", background=[("selected", "#1E6F50")])
 
-        columns = ("check", "id", "name", "national_id", "template", "patient_no", "lab_no",
-                   "lab_manager", "created", "operator", "tests")
+        columns = ("check", "id", "status", "name", "national_id", "template", "patient_no",
+                   "lab_no", "lab_manager", "created", "operator", "tests")
         headers = {
             "check": "✓",
             "id": "#",
+            "status": T("الحالة"),
             "name": T("اسم المريض"),
             "national_id": T("الرقم القومي"),
             "template": T("نوع القالب"),
@@ -3018,15 +3375,21 @@ class ResultsLogWindow(ctk.CTkToplevel):
             "tests": T("عدد التحاليل"),
         }
         widths = {
-            "check": 40, "id": 50, "name": 190, "national_id": 130, "template": 190,
-            "patient_no": 100, "lab_no": 100, "lab_manager": 130, "created": 135,
-            "operator": 130, "tests": 90,
+            "check": 40, "id": 50, "status": 110, "name": 190, "national_id": 130,
+            "template": 190, "patient_no": 100, "lab_no": 100, "lab_manager": 130,
+            "created": 135, "operator": 130, "tests": 90,
         }
         self.tree = ttk.Treeview(table_frame, columns=columns, show="headings",
                                  style="Lab.Treeview", selectmode="extended")
         for col in columns:
             self.tree.heading(col, text=headers[col], anchor="center")
             self.tree.column(col, width=widths[col], anchor="w" if col == "name" else "center")
+
+        # ألوان حالة السجل: بني = بيانات مسجلة، أزرق = تمت طباعتها، بلا لون = طلب بلا نتائج
+        self.tree.tag_configure("entered", background=RESULTS_ENTERED_BG, foreground=RESULTS_ENTERED_FG)
+        self.tree.tag_configure("printed", background=RESULTS_PRINTED_BG, foreground=RESULTS_PRINTED_FG)
+        self.tree.tag_configure("order", background=RESULTS_ORDER_BG, foreground=RESULTS_ORDER_FG)
+        self.tree.tag_configure("separator", background=RESULTS_SEPARATOR_BG, foreground=RESULTS_SEPARATOR_FG)
 
         table_frame.grid_rowconfigure(0, weight=1)
         table_frame.grid_columnconfigure(0, weight=1)
@@ -3045,11 +3408,18 @@ class ResultsLogWindow(ctk.CTkToplevel):
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.pack(fill="x", padx=14, pady=(4, 12))
 
-        ctk.CTkButton(bottom, text=T("إغلاق"), width=90, fg_color="#5A6268",
+        ctk.CTkButton(bottom, text=T("رجوع لتسجيل النتائج"), width=130, fg_color="#5A6268",
                       hover_color="#43494F", font=F(12), command=self.on_close).pack(side="right", padx=5)
         ctk.CTkButton(bottom, text=T("عرض التقرير"), width=120, fg_color="#1E6F50",
                       hover_color="#15523B", font=F(12, True),
                       command=self.open_selected).pack(side="right", padx=5)
+        # مفتاح ألوان حالة السجلات
+        ctk.CTkLabel(bottom, text=T("■ غير مطبوع"), text_color=RESULTS_ENTERED_LEGEND,
+                     font=F(11, True)).pack(side="left", padx=(10, 4))
+        ctk.CTkLabel(bottom, text=T("■ مطبوع"), text_color=RESULTS_PRINTED_LEGEND,
+                     font=F(11, True)).pack(side="left", padx=4)
+        ctk.CTkLabel(bottom, text=T("■ طلب بلا نتائج (نقرتان لفتحه)"), text_color="#9AA0A6",
+                     font=F(11)).pack(side="left", padx=4)
 
     # ---------- البحث ----------
     def _set_today(self):
@@ -3080,6 +3450,10 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self.date_to_var.set("")
         self.order_var.set(DEFAULT_ORDER_LABEL)
         self.template_var.set(TEMPLATE_FILTER_ALL)
+        try:
+            self.status_var.set(RESULTS_STATUS_ALL)
+        except Exception:
+            pass
         self.refresh()
 
     def _template_filter_values(self):
@@ -3128,11 +3502,39 @@ class ResultsLogWindow(ctk.CTkToplevel):
             messagebox.showerror(T("خطأ"), T(f"تعذر قراءة سجل النتائج:\n{exc}"), parent=self)
             return
 
+        try:
+            printed_ids = self.db.printed_report_ids()
+        except Exception:
+            printed_ids = set()
+
         if template_filter and template_filter != TEMPLATE_FILTER_ALL:
             records = [
                 rec for rec in records
                 if (rec.get("template") or "").strip() == template_filter
             ]
+
+        # فلتر حالة النتائج: مطبوعة / غير مطبوعة / بلا نتائج (غير مسجلة) / الكل
+        status_filter = ""
+        try:
+            status_filter = (self.status_var.get() or "").strip()
+        except Exception:
+            status_filter = RESULTS_STATUS_ALL
+
+        def _status_kind(rec):
+            try:
+                rid = int(rec["id"])
+            except Exception:
+                rid = 0
+            if rid in printed_ids:
+                return "printed"
+            return "unprinted" if rec.get("has_results") else "unregistered"
+
+        if status_filter == RESULTS_STATUS_PRINTED:
+            records = [rec for rec in records if _status_kind(rec) == "printed"]
+        elif status_filter == RESULTS_STATUS_UNPRINTED:
+            records = [rec for rec in records if _status_kind(rec) == "unprinted"]
+        elif status_filter == RESULTS_STATUS_UNREGISTERED:
+            records = [rec for rec in records if _status_kind(rec) == "unregistered"]
 
         # حذف كل الصفوف بأمر واحد، وتعطيل حدث التحديد أثناء البناء:
         # الحذف صفًا صفًا مع ربط <<TreeviewSelect>> كان يجعل التحديث O(N²).
@@ -3143,12 +3545,50 @@ class ResultsLogWindow(ctk.CTkToplevel):
                 self.tree.delete(*children)
             self._records.clear()
             self._checked.clear()
+            last_patient_key = None
+            separator_seq = 0
             for rec in records:
                 iid = str(rec["id"])
+                # خط عرضي فاصل عند تغيّر المريض لتسهيل تمييز سجلات كل مريض
+                try:
+                    patient_key = (
+                        str(rec.get("patient_no") or "").strip().casefold()
+                        or str(rec.get("lab_no") or "").strip().casefold()
+                        or str(rec.get("patient_name") or "").strip().casefold()
+                        or iid
+                    )
+                except Exception:
+                    patient_key = iid
+                if last_patient_key is not None and patient_key != last_patient_key:
+                    separator_seq += 1
+                    self.tree.insert(
+                        "", "end", iid=f"sep{separator_seq}", tags=("separator",),
+                        values=(
+                            "", "────", "─" * 20, "─" * 40, "─" * 26, "─" * 40,
+                            "─" * 22, "─" * 22, "─" * 26, "─" * 26,
+                            "─" * 26, "─" * 16,
+                        ),
+                    )
+                last_patient_key = patient_key
                 self._records[iid] = rec
-                self.tree.insert("", "end", iid=iid, values=(
+                try:
+                    report_id = int(rec["id"])
+                except Exception:
+                    report_id = 0
+                # الطباعة لها الأولوية، ثم السجلات التي بها نتائج، ثم طلبات بلا نتائج
+                if report_id in printed_ids:
+                    tags = ("printed",)
+                    status_text = T("مطبوع")
+                elif rec.get("has_results"):
+                    tags = ("entered",)
+                    status_text = T("غير مطبوع")
+                else:
+                    tags = ("order",)
+                    status_text = T("بلا نتائج")
+                self.tree.insert("", "end", iid=iid, tags=tags, values=(
                     "☐",
                     rec["id"],
+                    status_text,
                     rec["patient_name"] or "-",
                     rec["national_id"] or "-",
                     rec["template"] or "-",
@@ -3207,7 +3647,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
         )
         self.print_btn.configure(text=T(f"طباعة المحدد ({count})"))
         try:
-            children = self.tree.get_children()
+            children = [iid for iid in self.tree.get_children() if str(iid).isdigit()]
             all_checked = bool(children) and len(self._checked) >= len(children)
             self.select_all_btn.configure(text=T("إلغاء الكل") if all_checked else T("تحديد الكل"))
         except Exception:
@@ -3224,6 +3664,8 @@ class ResultsLogWindow(ctk.CTkToplevel):
             selected = set()
         self._checked = {iid for iid in selected if str(iid).isdigit()}
         for iid in self.tree.get_children():
+            if not str(iid).isdigit():
+                continue
             try:
                 values = list(self.tree.item(iid, "values"))
                 if not values:
@@ -3241,10 +3683,11 @@ class ResultsLogWindow(ctk.CTkToplevel):
         try:
             if self.tree.identify_region(event.x, event.y) != "cell":
                 return None
-            if self.tree.identify_column(event.x) != "#1":
-                return None
             iid = self.tree.identify_row(event.y)
-            if not iid:
+            if not iid or not str(iid).isdigit():
+                # صف فاصل بين المرضى: لا يُحدد ولا يُنقر
+                return "break"
+            if self.tree.identify_column(event.x) != "#1":
                 return None
             self._toggle_check(iid)
             return "break"
@@ -3252,13 +3695,51 @@ class ResultsLogWindow(ctk.CTkToplevel):
             return None
 
     def _on_tree_double_click(self, event):
-        """النقر المزدوج على عمود الاختيار لا يفتح التقرير."""
+        """سجل بلا نتائج: نقرتان تفتحان قالبه في صفحة تسجيل النتائج لإدخال النتائج. السجل الملون: معاينة الطباعة."""
         try:
             if self.tree.identify_column(event.x) == "#1":
                 return "break"
         except Exception:
             pass
+        try:
+            iid = self.tree.identify_row(event.y)
+        except Exception:
+            iid = ""
+        if not iid or not str(iid).isdigit():
+            return "break"
+        rec = self._records.get(str(iid))
+        if rec and not rec.get("has_results"):
+            if not self.parent._require_login(
+                T("يجب تسجيل الدخول لتسجيل بيانات المريض وتوثيق الحساب.\nهل تريد فتح نافذة تسجيل الدخول الآن؟"),
+                on_login=lambda: self._open_order_in_home(iid),
+            ):
+                return "break"
+            self._open_order_in_home(iid)
+            return "break"
         self.open_selected()
+
+    def _open_order_in_home(self, iid: str):
+        """فتح طلب بلا نتائج في صفحة تسجيل النتائج بنفس تحاليل قالبه، مثل «تعديل النتيجة»."""
+        try:
+            if not self.winfo_exists():
+                return
+            full = self.db.get_report(int(iid))
+            if not full:
+                return
+            self.parent.load_report_for_edit(full)
+            try:
+                self.parent.deiconify()
+                self.parent.lift()
+                self.parent.focus_force()
+            except Exception:
+                pass
+        except Exception as exc:
+            try:
+                messagebox.showerror(
+                    T("خطأ"), T(f"تعذر فتح الطلب في صفحة تسجيل النتائج:\n{exc}"), parent=self
+                )
+            except Exception:
+                pass
 
     def _set_check(self, iid: str, checked: bool):
         if not iid:
@@ -3283,7 +3764,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self._update_selection_buttons()
 
     def select_all(self):
-        children = self.tree.get_children()
+        children = [iid for iid in self.tree.get_children() if str(iid).isdigit()]
         if not children:
             return
         # إذا كان الكل محددًا بالفعل، فالضغط مرة أخرى يلغي التحديد
@@ -3345,6 +3826,7 @@ class ResultsLogWindow(ctk.CTkToplevel):
         if not rec:
             return
         try:
+            # حتى سجل الطلب بلا نتائج يُفتح في صفحة تسجيل النتائج مثل «تعديل النتيجة»
             self.parent.load_report_for_edit(rec)
         except Exception as exc:
             messagebox.showerror(T("خطأ"), T(f"تعذر فتح السجل للتعديل:\n{exc}"), parent=self)
@@ -3410,6 +3892,11 @@ class ResultsLogWindow(ctk.CTkToplevel):
             try:
                 if self._print_log_win is not None and self._print_log_win.winfo_exists():
                     self._print_log_win.refresh()
+            except Exception:
+                pass
+            # تحديث الألوان: السجلات المطبوعة تصبح زرقاء
+            try:
+                self.after(250, self.refresh)
             except Exception:
                 pass
 
@@ -3500,24 +3987,11 @@ class ResultsLogWindow(ctk.CTkToplevel):
         self._print_log_win = PrintLogWindow(self, self.db)
 
     def on_close(self):
-        if self._auto_refresh_job is not None:
-            try:
-                self.after_cancel(self._auto_refresh_job)
-            except Exception:
-                pass
-            self._auto_refresh_job = None
-        for win in (self._print_log_win, self._audit_log_win, self._patient_win):
-            try:
-                if win is not None and win.winfo_exists():
-                    win.destroy()
-            except Exception:
-                pass
+        """العودة إلى صفحة تسجيل النتائج مع إبقاء صفحة سجل البيانات جاهزة."""
         try:
-            if self.parent._log_win is self:
-                self.parent._log_win = None
+            self.parent.show_home_page()
         except Exception:
             pass
-        self.destroy()
 
 
 # ============================================================
@@ -3576,11 +4050,24 @@ class CBCApp(ctk.CTk):
             raise SystemExit(1) from exc
         self.current_user = None      # الحساب المسجل الدخول (اسم التوثيق)
         self._login_win = None        # نافذة تسجيل الدخول
-        self._log_win = None          # نافذة سجل النتائج
+        self._after_login = None      # إجراء يُنفّذ بعد نجاح تسجيل الدخول
+        self._log_win = None          # صفحة سجل البيانات المحفوظة
         self._library_win = None      # نافذة سجل التحاليل (مكتبة التحاليل)
+        self._patient_win = None      # نافذة سجل المريض (من صفحة تسجيل النتائج)
         self._db_preview_path = None  # ملف PDF مؤقت لمعاينة سجل محفوظ
         self._editing_report_id = None  # رقم السجل الجاري تعديله (None = حفظ جديد)
         self._pre_edit_template = None  # القالب المعروض قبل فتح سجل للتعديل (لاستعادته)
+        self._editing_order = False     # السجل المفتوح للتعديل سجل طلب تحاليل (بدون نتائج)
+        self._edit_carry_rows = []      # تحاليل السجل غير الموجودة في القالب (تُحفظ دون عرضها)
+
+        # صفحة تسجيل بيانات المريض: طلبات القوالب المتعددة لنفس المريض
+        self.reg_entries: dict = {}
+        self.order_group_names: dict = {}
+        self._order_saved_ids: dict = {}  # iid مجموعة القالب -> رقم السجل المحفوظ
+        self._order_seq = 0
+        self._patient_source = "home"     # آخر صفحة كُتبت فيها بيانات المريض
+        self._last_main_tab = None
+        self.quality_records: list = []   # قراءات ضبط الجودة (تُحفظ محليًا في JSON)
 
         # حالة شريط التقدم
         self._extracting = False
@@ -3599,6 +4086,18 @@ class CBCApp(ctk.CTk):
         self._build_ui()
         self.load_template(self.current_template_name)
         self._refresh_user_indicator()
+
+        # فتح البرنامج مكبّرًا على كامل الشاشة في كل تشغيل
+        try:
+            self.after(80, self._maximize_main_window)
+        except Exception:
+            pass
+
+        # لا يمكن استخدام البرنامج قبل تسجيل الدخول: استعادة جلسة محفوظة أو عرض النافذة
+        try:
+            self.after(250, self._startup_login_check)
+        except Exception:
+            pass
 
         if self._db_offline_notice:
             self.log("تحذير: " + " ".join(self._db_offline_notice.split()))
@@ -3782,6 +4281,18 @@ class CBCApp(ctk.CTk):
                 pass
         self._auto_minimized = []
 
+    def _maximize_main_window(self):
+        """تكبير النافذة الرئيسية لتأخذ كامل الشاشة عند كل تشغيل."""
+        try:
+            self.state("zoomed")
+        except Exception:
+            try:
+                self.geometry(
+                    f"{self.winfo_screenwidth()}x{self.winfo_screenheight()}+0+0"
+                )
+            except Exception:
+                pass
+
     # ---------- بناء الواجهة ----------
     def _build_ui(self):
         header = ctk.CTkFrame(self, fg_color="transparent")
@@ -3806,8 +4317,37 @@ class CBCApp(ctk.CTk):
         self.user_label = ctk.CTkLabel(header, text=T("غير مسجل"), font=F(12, True), anchor="e")
         self.user_label.pack(side="right", padx=(6, 6))
 
+        # تبويبات أعلى النافذة (أزرار أوضح وبحجم مناسب)
+        self.main_tabs = ctk.CTkTabview(
+            self, command=self._on_main_tab_changed,
+            segmented_button_font=F(13, True),
+        )
+        self.main_tabs.pack(fill="both", expand=True, padx=8, pady=(0, 6))
+        # ضبط ارتفاع شريط التبويبات (أصغر قليلًا من السابق)
+        try:
+            self.main_tabs._button_height = 40
+            self.main_tabs._segmented_button.configure(height=40, font=F(13, True))
+            self.main_tabs._configure_grid()
+        except Exception:
+            pass
+        self.home_tab_name = T("تسجيل النتائج")
+        self.register_tab_name = T("التسجيل")
+        self.data_tab_name = T("سجل البيانات")
+        self.quality_tab_name = T("الجودة")
+
+        # دورة العينة والمريض: التسجيل ثم إدخال النتائج ثم سجل البيانات ثم الجودة
+        # (ترتيب الإضافة معكوس ليتوافق مع اتجاه الواجهة العربية من اليمين إلى اليسار)
+        self.register_tab = self.main_tabs.add(self.register_tab_name)
+        self.home_tab = self.main_tabs.add(self.home_tab_name)
+        self.data_tab = self.main_tabs.add(self.data_tab_name)
+        self.quality_tab = self.main_tabs.add(self.quality_tab_name)
+        try:
+            self.main_tabs.set(self.home_tab_name)
+        except Exception:
+            pass
+
         # الصورة
-        img_frame = ctk.CTkFrame(self)
+        img_frame = ctk.CTkFrame(self.home_tab)
         img_frame.pack(fill="x", padx=20, pady=5)
 
         ctk.CTkLabel(img_frame, text=T("صورة التقرير:"), font=F(13, True)).grid(
@@ -3841,7 +4381,7 @@ class CBCApp(ctk.CTk):
         self.ocr_attempts_menu.pack(side="right")
 
         # بيانات المريض
-        patient_frame = ctk.CTkFrame(self)
+        patient_frame = ctk.CTkFrame(self.home_tab)
         patient_frame.pack(fill="x", padx=20, pady=5)
 
         ctk.CTkLabel(patient_frame, text=T("بيانات المريض"), font=F(13, True)).grid(
@@ -3886,8 +4426,13 @@ class CBCApp(ctk.CTk):
         )
         self.comment_btn.grid(row=2, column=5, padx=8, pady=6, sticky="w")
 
+        # أي كتابة في بيانات المريض هنا تجعل صفحة تسجيل النتائج مصدر المزامنة
+        for _entry in self._home_patient_entries().values():
+            _entry.bind("<KeyRelease>", lambda _e: self._mark_patient_source("home"), add="+")
+            _entry.bind("<<Paste>>", lambda _e: self._mark_patient_source("home"), add="+")
+
         # القوالب
-        tpl_frame = ctk.CTkFrame(self)
+        tpl_frame = ctk.CTkFrame(self.home_tab)
         tpl_frame.pack(fill="x", padx=20, pady=5)
 
         ctk.CTkLabel(tpl_frame, text=T("القالب (Template):"), font=F(13, True)).pack(side="left", padx=(12, 6), pady=8)
@@ -3926,7 +4471,7 @@ class CBCApp(ctk.CTk):
         self.sex_entry.bind("<KeyRelease>", self._sync_sex_from_entry, add="+")
 
         # إضافة تحليل
-        add_test_frame = ctk.CTkFrame(self)
+        add_test_frame = ctk.CTkFrame(self.home_tab)
         add_test_frame.pack(fill="x", padx=20, pady=5)
 
         ctk.CTkLabel(add_test_frame, text=T("إضافة تحليل:"), font=F(13, True)).grid(
@@ -3965,21 +4510,21 @@ class CBCApp(ctk.CTk):
 
         # قائمة التحاليل
         self.tests_scroll = ctk.CTkScrollableFrame(
-            self,
+            self.home_tab,
             height=170,
             label_text=T("التحاليل | النتيجة (تُطبع فقط إذا كانت لها قيمة) | Ref. Range | الوحدة | السعر | الترتيب ▲▼"),
             label_font=F(12, True),
         )
         self.tests_scroll.pack(fill="x", padx=20, pady=5)
 
-        # الأزرار الرئيسية: خمسة أزرار متساوية تتوزع على كامل العرض
-        actions_frame = ctk.CTkFrame(self, fg_color="transparent")
+        # الأزرار الرئيسية: ستة أزرار متساوية تتوزع على كامل العرض
+        actions_frame = ctk.CTkFrame(self.home_tab, fg_color="transparent")
         actions_frame.pack(fill="x", padx=20, pady=6)
-        for col in range(5):
+        for col in range(6):
             actions_frame.grid_columnconfigure(col, weight=1, uniform="actions")
 
         self.extract_btn = ctk.CTkButton(
-            actions_frame, text=T("1. استخراج التحاليل المحددة"), height=38, font=F(13, True),
+            actions_frame, text=T("1. استخراج المحدد"), height=38, font=F(13, True),
             command=self.start_extraction,
         )
         self.extract_btn.grid(row=0, column=0, sticky="ew", padx=(0, 5))
@@ -3990,24 +4535,29 @@ class CBCApp(ctk.CTk):
         )
         self.preview_btn.grid(row=0, column=1, sticky="ew", padx=5)
 
+        ctk.CTkButton(
+            actions_frame, text=T("سجل المريض"), height=38, fg_color="#1E6F2E",
+            hover_color="#279068", font=F(13, True), command=self.open_current_patient_history,
+        ).grid(row=0, column=2, sticky="ew", padx=5)
+
         self.save_btn = ctk.CTkButton(
             actions_frame, text=T("حفظ النتائج"), height=38, fg_color="#1F4E78",
             hover_color="#153754", font=F(13, True), command=self.save_results,
         )
-        self.save_btn.grid(row=0, column=2, sticky="ew", padx=5)
+        self.save_btn.grid(row=0, column=3, sticky="ew", padx=5)
 
         ctk.CTkButton(
-            actions_frame, text=T("سجل النتائج"), height=38, fg_color="#5A6268",
+            actions_frame, text=T("سجل البيانات"), height=38, fg_color="#5A6268",
             hover_color="#43494F", font=F(13, True), command=self.open_results_log,
-        ).grid(row=0, column=3, sticky="ew", padx=5)
+        ).grid(row=0, column=4, sticky="ew", padx=5)
 
         ctk.CTkButton(
             actions_frame, text=T("مسح النتائج"), height=38, fg_color="#8B2635",
             hover_color="#641B26", font=F(13, True), command=self.clear_all_results,
-        ).grid(row=0, column=4, sticky="ew", padx=(5, 0))
+        ).grid(row=0, column=5, sticky="ew", padx=(5, 0))
 
         # شريط تقدم مصغّر + أزرار نسخ في صف واحد
-        bottom_bar = ctk.CTkFrame(self, fg_color="transparent")
+        bottom_bar = ctk.CTkFrame(self.home_tab, fg_color="transparent")
         bottom_bar.pack(fill="x", padx=20, pady=(0, 2))
 
         ctk.CTkButton(
@@ -4027,7 +4577,7 @@ class CBCApp(ctk.CTk):
         self.progress_bar.pack(side="left", fill="x", expand=True, padx=(4, 10))
         self.progress_bar.set(0)
 
-        self.log_box = ctk.CTkTextbox(self, height=260, font=F(12), wrap="word")
+        self.log_box = ctk.CTkTextbox(self.home_tab, height=260, font=F(12), wrap="word")
         self.log_box.pack(fill="both", expand=True, padx=20, pady=(4, 12))
         # محاذاة سطور السجل من اليمين لتناسب النص العربي (tag على الـ Text الداخلي)
         try:
@@ -4035,6 +4585,986 @@ class CBCApp(ctk.CTk):
         except Exception:
             pass
         self.log(f"جاهز. {APP_NAME} الإصدار {APP_VERSION}")
+
+        # بناء الصفحتين الجديدتين بعد اكتمال حقول صفحة تسجيل النتائج (لمزامنة بيانات المريض)
+        self._build_registration_tab()
+        self._build_quality_tab()
+
+    # ---------- دورة العينة والمريض: تسجيل بيانات المريض ----------
+    def _home_patient_entries(self) -> dict:
+        """حقول بيانات المريض في صفحة تسجيل النتائج (لمزامنتها مع صفحة التسجيل)."""
+        return {
+            "patient_name": self.patient_name_entry,
+            "patient_no": self.patient_no_entry,
+            "lab_no": self.lab_no_entry,
+            "national_id": self.national_id_entry,
+            "age": self.age_entry,
+            "sex": self.sex_entry,
+            "location": self.location_entry,
+            "doctor": self.doctor_entry,
+            "lab_manager": self.lab_manager_entry,
+        }
+
+    @staticmethod
+    def _entries_have_text(entries) -> bool:
+        for entry in (entries or {}).values():
+            try:
+                if entry.get().strip():
+                    return True
+            except Exception:
+                continue
+        return False
+
+    def _sync_patient_entries(self, src, dst):
+        """نسخ بيانات المريض بين صفحتي التسجيل والرئيسية دون المساس بالحقول الأخرى."""
+        for key, src_entry in (src or {}).items():
+            dst_entry = (dst or {}).get(key)
+            if dst_entry is None:
+                continue
+            try:
+                self._set_entry_text(dst_entry, src_entry.get().strip())
+            except Exception:
+                pass
+
+    def _mark_patient_source(self, source: str):
+        self._patient_source = source
+
+    def _on_reg_sex_selected(self, value: str):
+        """اختيار النوع في صفحة التسجيل يكتب Male/Female في خانة النوع."""
+        key = "M" if value == self._sex_label("M") else "F"
+        entry = (self.reg_entries or {}).get("sex")
+        if entry is not None:
+            self._set_entry_text(entry, "Male" if key == "M" else "Female")
+        try:
+            self.reg_sex_seg.set(self._sex_label(key))
+        except Exception:
+            pass
+        self._mark_patient_source("register")
+
+    def _sync_reg_sex_from_entry(self, _event=None):
+        """مزامنة اختيار النوع في صفحة التسجيل مع نص خانة النوع."""
+        entry = (self.reg_entries or {}).get("sex")
+        seg = getattr(self, "reg_sex_seg", None)
+        if entry is None or seg is None:
+            return
+        try:
+            text = entry.get().strip().lower()
+        except Exception:
+            return
+        if text in {"male", "m", "ذكر", "ذ"}:
+            key = "M"
+        elif text in {"female", "f", "أنثى", "انثى", "أنثي", "انثي"}:
+            key = "F"
+        else:
+            return
+        try:
+            seg.set(self._sex_label(key))
+        except Exception:
+            pass
+
+    def _on_reg_patient_no_enter(self, _event=None):
+        """جلب بيانات المريض السابق إلى صفحة التسجيل فقط، دون التأثير على صفحة تسجيل النتائج."""
+        entry = (self.reg_entries or {}).get("patient_no")
+        if entry is None:
+            return
+        try:
+            patient_no = entry.get().strip().upper()
+        except Exception:
+            return
+        if not patient_no:
+            return
+        try:
+            rec = self.db.find_patient_by_no(patient_no)
+        except Exception as exc:
+            self.log(f"تعذر البحث عن بيانات المريض: {exc}")
+            return
+        if not rec:
+            self.log(f"لا توجد بيانات سابقة لرقم المريض: {patient_no}")
+            return
+
+        fields = (
+            ("patient_name", "patient_name"),
+            ("lab_no", "lab_no"),
+            ("national_id", "national_id"),
+            ("age", "age"),
+            ("sex", "sex"),
+            ("location", "location"),
+            ("doctor", "doctor"),
+            ("lab_manager", "lab_manager"),
+        )
+        filled = []
+        for entry_key, rec_key in fields:
+            target = (self.reg_entries or {}).get(entry_key)
+            value = str(rec.get(rec_key) or "").strip()
+            if target is not None and value:
+                self._set_entry_text(target, value)
+                filled.append(entry_key)
+
+        # تحديث اختيار ذكر/أنثى ليطابق البيانات المجلوبة
+        self._sync_reg_sex_from_entry()
+
+        name = rec.get("patient_name") or patient_no
+        self.log(
+            f"تم جلب بيانات المريض السابقة إلى صفحة التسجيل ({name} - رقم {patient_no})"
+            + (f" - الحقول: {len(filled)}" if filled else "")
+        )
+
+    def _build_registration_tab(self):
+        """صفحة استقبال المريض: بيانات المريض + قوالب الطلب وتحاليلها (بدون إدخال نتائج)."""
+        outer = ctk.CTkScrollableFrame(self.register_tab, fg_color="transparent")
+        outer.pack(fill="both", expand=True, padx=4, pady=4)
+
+        ctk.CTkLabel(
+            outer,
+            text=T("تسجيل بيانات المريض وطلبات التحاليل"),
+            font=F(16, True),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(6, 0))
+        ctk.CTkLabel(
+            outer,
+            text=T("أضف قالبًا (كيمياء / صورة دم / سيولة...) ثم أضف أو احذف تحاليله، وكل قالب يُحفظ كسجل مستقل بنفس رقم المريض."),
+            font=F(11),
+            text_color="#9AA0A6",
+            anchor="w",
+            justify="right",
+        ).pack(fill="x", padx=12, pady=(0, 4))
+
+        # بيانات المريض: تخطيط مضغوط مثل صفحة تسجيل النتائج (عرض ثابت لا يمتد بطول الصفحة)
+        patient_frame = ctk.CTkFrame(outer)
+        patient_frame.pack(fill="x", padx=10, pady=(2, 2))
+        ctk.CTkLabel(patient_frame, text=T("بيانات المريض"), font=F(13, True)).grid(
+            row=0, column=0, columnspan=5, padx=12, pady=(4, 2), sticky="w"
+        )
+
+        def add_patient_entry(key, placeholder, row, col, width=150, colspan=1):
+            entry = ctk.CTkEntry(
+                patient_frame, placeholder_text=placeholder, width=width, font=F(12)
+            )
+            entry.grid(row=row, column=col, columnspan=colspan, padx=8, pady=5, sticky="w")
+            self.reg_entries[key] = entry
+            entry.bind("<KeyRelease>", lambda _e: self._mark_patient_source("register"), add="+")
+            entry.bind("<<Paste>>", lambda _e: self._mark_patient_source("register"), add="+")
+            return entry
+
+        add_patient_entry("patient_name", T("اسم المريض"), 1, 0, width=250)
+        add_patient_entry("patient_no", T("رقم المريض"), 1, 1)
+        add_patient_entry("lab_no", T("رقم المعمل Lab No"), 1, 2)
+        add_patient_entry("age", T("العمر"), 1, 3, width=100)
+        add_patient_entry("sex", T("النوع"), 1, 4, width=100)
+        add_patient_entry("location", T("الموقع"), 2, 0, width=250)
+        add_patient_entry("doctor", T("الطبيب المحوِّل"), 2, 1)
+        add_patient_entry("national_id", T("الرقم القومي"), 2, 2)
+        add_patient_entry("lab_manager", T("اسم مدير المعمل"), 2, 3, width=206, colspan=2)
+
+        # اختيار النوع بضغطة واحدة (ذكر/أنثى) كما في صفحة تسجيل النتائج
+        self.reg_sex_seg = ctk.CTkSegmentedButton(
+            patient_frame, values=[self._sex_label("F"), self._sex_label("M")],
+            font=F(12), width=115, command=self._on_reg_sex_selected,
+        )
+        self.reg_sex_seg.grid(row=1, column=5, padx=8, pady=5, sticky="w")
+        self.reg_sex_seg.set(self._sex_label("F"))
+        reg_sex_entry = self.reg_entries.get("sex")
+        if reg_sex_entry is not None:
+            reg_sex_entry.bind("<KeyRelease>", self._sync_reg_sex_from_entry, add="+")
+            reg_sex_entry.bind("<FocusOut>", self._sync_reg_sex_from_entry, add="+")
+
+        patient_no = self.reg_entries.get("patient_no")
+        if patient_no is not None:
+            patient_no.bind("<Return>", self._on_reg_patient_no_enter, add="+")
+            patient_no.bind("<KeyRelease>", self._force_upper_patient_no, add="+")
+
+        # إضافة قالب للطلب
+        tpl_frame = ctk.CTkFrame(outer)
+        tpl_frame.pack(fill="x", padx=10, pady=4)
+        ctk.CTkLabel(tpl_frame, text=T("القالب (Template):"), font=F(13, True)).pack(
+            side="left", padx=(12, 6), pady=8
+        )
+        self.reg_template_var = tk.StringVar(value=self.current_template_name)
+        self.reg_template_combo = ctk.CTkComboBox(
+            tpl_frame,
+            values=list(self.config_data["templates"].keys()),
+            variable=self.reg_template_var,
+            width=220,
+            font=F(12),
+            dropdown_font=F(12),
+        )
+        self.reg_template_combo.pack(side="left", padx=6, pady=8)
+        ctk.CTkButton(
+            tpl_frame, text=T("+ أضف القالب للطلب"), width=150, height=32,
+            font=F(12, True), command=self._order_add_template,
+        ).pack(side="left", padx=4, pady=8)
+        ctk.CTkButton(
+            tpl_frame, text=T("+ قالب جديد"), width=105, height=32, font=F(12),
+            command=self.create_new_template,
+        ).pack(side="left", padx=4, pady=8)
+        ctk.CTkButton(
+            tpl_frame, text=T("تحديث القوالب"), width=110, height=32, font=F(12),
+            fg_color="#5A6268", hover_color="#43494F", command=self._refresh_order_template_combo,
+        ).pack(side="left", padx=4, pady=8)
+
+        # إضافة تحليل داخل القالب المحدد
+        add_test_frame = ctk.CTkFrame(outer)
+        add_test_frame.pack(fill="x", padx=10, pady=4)
+        ctk.CTkLabel(
+            add_test_frame, text=T("إضافة تحليل داخل القالب المحدد:"), font=F(13, True)
+        ).grid(row=0, column=0, padx=(12, 6), pady=8, sticky="w")
+        self.order_name_entry = ctk.CTkEntry(
+            add_test_frame, width=180, font=F(12), placeholder_text=T("اسم التحليل")
+        )
+        self.order_name_entry.grid(row=0, column=1, padx=4, pady=8)
+        self.order_ref_entry = ctk.CTkEntry(
+            add_test_frame, width=160, font=F(12), placeholder_text="12.0 - 15.5"
+        )
+        self.order_ref_entry.grid(row=0, column=2, padx=4, pady=8)
+        self.order_unit_entry = ctk.CTkEntry(
+            add_test_frame, width=120, font=F(12), placeholder_text=T("الوحدة")
+        )
+        self.order_unit_entry.grid(row=0, column=3, padx=4, pady=8)
+        self.order_price_entry = ctk.CTkEntry(
+            add_test_frame, width=100, font=F(12), placeholder_text=T("السعر")
+        )
+        self.order_price_entry.grid(row=0, column=4, padx=4, pady=8)
+        ctk.CTkButton(
+            add_test_frame, text=T("+ إضافة تحليل"), width=120, height=32,
+            font=F(12, True), command=self._order_add_test,
+        ).grid(row=0, column=5, padx=8, pady=8)
+        # سجل التحاليل الخاص بصفحة التسجيل: يضيف إلى طلب القالب المحدد هنا (لا للصفحة الرئيسية)
+        self.reg_library_btn = ctk.CTkButton(
+            add_test_frame, text=T("سجل التحاليل"), width=120, height=32,
+            font=F(12, True), fg_color="#1E6F50", hover_color="#15523B",
+            command=lambda: self.open_test_library(target="register"),
+        )
+        self.reg_library_btn.grid(row=0, column=6, padx=(6, 8), pady=8)
+        self.order_name_entry.bind("<Return>", lambda _e: self._order_add_test())
+
+        # جدول الطلب: القالب كرأس مجموعة وتحته تحاليله (بدون عمود نتيجة) + مربع تحديد لكل تحليل
+        tree_frame = ctk.CTkFrame(outer, fg_color="transparent")
+        tree_frame.pack(fill="both", expand=True, padx=10, pady=4)
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Order.Treeview",
+            background="#2B2B2B", fieldbackground="#2B2B2B", foreground="#E6E6E6",
+            rowheight=28, borderwidth=0,
+        )
+        style.configure(
+            "Order.Treeview.Heading",
+            background="#1F4E78", foreground="#FFFFFF", relief="flat",
+            font=("Tahoma", 10, "bold"),
+        )
+        style.map("Order.Treeview", background=[("selected", "#1E6F50")])
+
+        columns = ("check", "ref", "unit", "price")
+        headers = {
+            "check": T("تحديد"), "ref": T("المدى المرجعي"),
+            "unit": T("الوحدة"), "price": T("السعر"),
+        }
+        widths = {"check": 55, "ref": 160, "unit": 110, "price": 90}
+        self.order_tree = ttk.Treeview(
+            tree_frame, columns=columns, show="tree headings",
+            style="Order.Treeview", selectmode="extended", height=9,
+        )
+        self.order_tree.heading("#0", text=T("القالب / التحليل"), anchor="w")
+        self.order_tree.column("#0", width=320, anchor="w")
+        for col in columns:
+            self.order_tree.heading(col, text=headers[col], anchor="center")
+            self.order_tree.column(col, width=widths[col], anchor="center")
+        self.order_tree.tag_configure(
+            "group", background="#153754", foreground="#FFFFFF", font=("Tahoma", 10, "bold")
+        )
+        self.order_tree.tag_configure("test", background="#2B2B2B", foreground="#E6E6E6")
+        self.order_tree.bind("<Button-1>", self._on_order_tree_click, add="+")
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
+        self.order_tree.grid(row=0, column=0, sticky="nsew")
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.order_tree.yview)
+        vsb.grid(row=0, column=1, sticky="ns")
+        self.order_tree.configure(yscrollcommand=vsb.set)
+
+        # أزرار الطلب
+        actions = ctk.CTkFrame(outer, fg_color="transparent")
+        actions.pack(fill="x", padx=10, pady=(4, 10))
+        self.order_status_lbl = ctk.CTkLabel(actions, text="", font=F(11), anchor="w")
+        self.order_status_lbl.pack(side="left", padx=6)
+        ctk.CTkButton(
+            actions, text=T("بدء إدخال النتائج"), width=155, height=34,
+            fg_color="#1E6F50", hover_color="#15523B", font=F(12, True),
+            command=self.start_results_for_order,
+        ).pack(side="right", padx=4)
+        ctk.CTkButton(
+            actions, text=T("حفظ الطلب"), width=115, height=34,
+            fg_color="#1F4E78", hover_color="#153754", font=F(12, True),
+            command=self.save_registration_order,
+        ).pack(side="right", padx=4)
+        ctk.CTkButton(
+            actions, text=T("حذف المحدد"), width=110, height=34,
+            fg_color="#8B2635", hover_color="#641B26", font=F(12),
+            command=self._order_remove_selected,
+        ).pack(side="right", padx=4)
+        ctk.CTkButton(
+            actions, text=T("تفريغ الطلب"), width=105, height=34,
+            fg_color="#5A6268", hover_color="#43494F", font=F(12),
+            command=self._clear_registration_order,
+        ).pack(side="right", padx=4)
+
+        self._refresh_order_template_combo()
+
+    def _refresh_order_template_combo(self):
+        """تحديث قائمة القوالب في صفحة التسجيل بعد إضافة/حذف قالب."""
+        try:
+            names = list(self.config_data["templates"].keys())
+            self.reg_template_combo.configure(values=names)
+            if names and self.reg_template_var.get() not in names:
+                self.reg_template_var.set(names[0])
+        except Exception:
+            pass
+
+    def _order_add_template(self):
+        """إضافة القالب كرأس مجموعة في جدول الطلب مع كل تحاليله."""
+        name = self.reg_template_var.get().strip()
+        if not name:
+            messagebox.showwarning(T("تنبيه"), T("اختر قالبًا أولًا."), parent=self)
+            return
+        items = list(self.config_data["templates"].get(name) or [])
+        self._order_seq += 1
+        gid = f"g{self._order_seq}"
+        self.order_tree.insert(
+            "", "end", iid=gid, text=name, open=True, tags=("group",),
+            values=("", "", "", ""),
+        )
+        self.order_group_names[gid] = name
+        for item in items:
+            ref = item.get("ref") or item.get("ref_male") or ""
+            self._order_insert_test(gid, item.get("name", ""), ref, item.get("unit", ""), item.get("price", ""))
+        self.order_tree.selection_set(gid)
+        self.order_tree.see(gid)
+        self.order_status_lbl.configure(
+            text=T(f"تمت إضافة القالب: {name} ({len(items)} تحليل)")
+        )
+
+    def _order_insert_test(self, group_iid, name, ref="", unit="", price="", checked=False):
+        name = str(name or "").strip()
+        if not name or not self.order_tree.exists(group_iid):
+            return
+        self.order_tree.insert(
+            group_iid, "end", text=name,
+            values=(
+                "☑" if checked else "☐",
+                str(ref or "").strip(), str(unit or "").strip(), str(price or "").strip(),
+            ),
+            tags=("test",),
+        )
+
+    def _on_order_tree_click(self, event):
+        """تبديل مربع التحديد عند النقر على عمود «تحديد» بجانب أي تحليل."""
+        try:
+            if self.order_tree.identify_region(event.x, event.y) != "cell":
+                return None
+            if self.order_tree.identify_column(event.x) != "#1":
+                return None
+            iid = self.order_tree.identify_row(event.y)
+            if not iid or not self.order_tree.parent(iid):
+                return None
+            values = list(self.order_tree.item(iid, "values"))
+            if len(values) < 4:
+                values = (values + ["", "", "", ""])[:4]
+            values[0] = "☐" if values[0] == "☑" else "☑"
+            self.order_tree.item(iid, values=values)
+            if values[0] == "☑":
+                self.order_tree.selection_add(iid)
+            else:
+                self.order_tree.selection_remove(iid)
+            return "break"
+        except Exception:
+            return None
+
+    def _order_add_test(self):
+        gid = self._selected_order_group()
+        if not gid:
+            messagebox.showwarning(
+                T("تنبيه"),
+                T("اختر اسم القالب من الجدول أولًا (اضغط على صف القالب) ثم أضف التحليل تحته."),
+                parent=self,
+            )
+            return
+        name = self.order_name_entry.get().strip()
+        if not name:
+            messagebox.showwarning(T("تنبيه"), T("اكتب اسم التحليل أولًا."), parent=self)
+            try:
+                self.order_name_entry.focus_set()
+            except Exception:
+                pass
+            return
+        self._order_insert_test(
+            gid, name,
+            self.order_ref_entry.get().strip(),
+            self.order_unit_entry.get().strip(),
+            self.order_price_entry.get().strip(),
+        )
+        for entry in (self.order_name_entry, self.order_ref_entry,
+                      self.order_unit_entry, self.order_price_entry):
+            try:
+                entry.delete(0, "end")
+                self._restore_placeholder(entry)
+            except Exception:
+                pass
+        try:
+            self.order_name_entry.focus_set()
+        except Exception:
+            pass
+        self.order_status_lbl.configure(text=T(f"تمت إضافة التحليل: {name}"))
+
+    def _selected_order_group(self):
+        selection = self.order_tree.selection()
+        if not selection:
+            return None
+        item = selection[0]
+        parent = self.order_tree.parent(item)
+        return parent or item
+
+    def _order_rows_for_group(self, gid) -> list:
+        rows = []
+        for child in self.order_tree.get_children(gid):
+            name = self.order_tree.item(child, "text")
+            values = list(self.order_tree.item(child, "values"))
+            while len(values) < 4:
+                values.append("")
+            # العمود الأول مربع التحديد، ثم المرجع والوحدة والسعر
+            rows.append((name, "", values[1], values[2], values[3]))
+        return rows
+
+    def _order_groups(self) -> list:
+        groups = []
+        for gid in self.order_tree.get_children(""):
+            groups.append((gid, self.order_group_names.get(gid, "")))
+        return groups
+
+    def _order_checked_tests(self) -> list:
+        checked = []
+        for gid in self.order_tree.get_children(""):
+            for child in self.order_tree.get_children(gid):
+                values = list(self.order_tree.item(child, "values"))
+                if values and values[0] == "☑":
+                    checked.append(child)
+        return checked
+
+    def _order_remove_selected(self):
+        selection = list(self.order_tree.selection())
+        # نضم مربعات التحديد إلى العناصر المظللة حتى يمكن حذف عدة تحاليل مرة واحدة
+        targets = []
+        for iid in selection + self._order_checked_tests():
+            if iid not in targets:
+                targets.append(iid)
+        if not targets:
+            messagebox.showwarning(
+                T("تنبيه"),
+                T("حدد تحليلًا أو أكثر من عمود «تحديد» أو من الجدول لحذفه."),
+                parent=self,
+            )
+            return
+        removed = 0
+        for iid in targets:
+            if not self.order_tree.exists(iid):
+                continue
+            self.order_group_names.pop(iid, None)
+            self._order_saved_ids.pop(iid, None)
+            self.order_tree.delete(iid)
+            removed += 1
+        # إزالة أي معرفات سجلات لمجموعات لم تعد موجودة
+        self._order_saved_ids = {
+            k: v for k, v in self._order_saved_ids.items()
+            if self.order_tree.exists(k)
+        }
+        self.order_status_lbl.configure(text=T(f"تم حذف {removed} عنصر من الطلب."))
+
+    def _reset_registration_order(self, message: str = ""):
+        """تفريغ جدول الطلب بالكامل مع مسح حالة الحفظ والمدخلات الجانبية."""
+        if hasattr(self, "order_tree"):
+            for gid in self.order_tree.get_children(""):
+                self.order_tree.delete(gid)
+        self.order_group_names.clear()
+        self._order_saved_ids.clear()
+        for entry in (
+            getattr(self, "order_name_entry", None),
+            getattr(self, "order_ref_entry", None),
+            getattr(self, "order_unit_entry", None),
+            getattr(self, "order_price_entry", None),
+        ):
+            if entry is None:
+                continue
+            try:
+                entry.delete(0, "end")
+                self._restore_placeholder(entry)
+            except Exception:
+                pass
+        try:
+            self.order_status_lbl.configure(text=T(message))
+        except Exception:
+            pass
+
+    def _clear_registration_patient(self):
+        """مسح بيانات المريض من صفحة التسجيل استعدادًا لمريض جديد."""
+        for entry in (self.reg_entries or {}).values():
+            try:
+                entry.delete(0, "end")
+                self._restore_placeholder(entry)
+            except Exception:
+                pass
+        try:
+            self.reg_sex_seg.set(self._sex_label("F"))
+        except Exception:
+            pass
+        self._patient_source = "register"
+
+    def _clear_registration_order(self):
+        if not self.order_tree.get_children(""):
+            self._reset_registration_order("")
+            self._clear_registration_patient()
+            messagebox.showinfo(
+                T("تفريغ الطلب"),
+                T("جدول الطلب فارغ بالفعل، وتم تفريغ بيانات المريض."),
+                parent=self,
+            )
+            return
+        if not messagebox.askyesno(
+            T("تفريغ الطلب"),
+            T("هل تريد حذف كل القوالب والتحاليل وبيانات المريض من النموذج الحالي؟"),
+            parent=self,
+        ):
+            return
+        self._reset_registration_order("تم تفريغ الطلب وبيانات المريض.")
+        self._clear_registration_patient()
+
+    def _collect_registration_patient(self) -> dict:
+        user = self.current_user or {}
+
+        def val(key):
+            entry = self.reg_entries.get(key)
+            try:
+                return entry.get().strip() if entry is not None else ""
+            except Exception:
+                return ""
+
+        return {
+            "patient_name": val("patient_name"),
+            "patient_no": val("patient_no"),
+            "lab_no": val("lab_no"),
+            "national_id": val("national_id"),
+            "age": val("age"),
+            "sex": val("sex"),
+            "location": val("location"),
+            "doctor": val("doctor"),
+            "lab_manager": val("lab_manager"),
+            "operator_name": user.get("username", ""),
+            "operator_info": user.get("display_name", ""),
+            "comment_title": "",
+            "comment_note": "",
+        }
+
+    def _report_has_results(self, report_id) -> bool:
+        try:
+            rec = self.db.get_report(report_id)
+        except Exception:
+            return False
+        if not rec:
+            return False
+        return any(str((list(row) + ["", ""])[1] or "").strip() for row in (rec.get("rows") or []))
+
+    def _save_single_order(self, gid, patient=None) -> int:
+        """حفظ/تحديث مجموعة قالب واحدة كسجل مستقل، وإرجاع رقم السجل."""
+        tpl_name = self.order_group_names.get(gid, "")
+        rows = self._order_rows_for_group(gid)
+        if not rows:
+            raise ValueError("هذا القالب لا يحتوي أي تحليل.")
+        patient = patient or self._collect_registration_patient()
+        username = (self.current_user or {}).get("username", "")
+        rid = self._order_saved_ids.get(gid)
+        if rid:
+            if self._report_has_results(rid):
+                raise ValueError("هذا القالب يحتوي نتائج مسجلة بالفعل؛ افتحه من سجل البيانات للتعديل.")
+            self.db.update_report(rid, patient, rows, tpl_name or "تحاليل إضافية", username=username)
+            return rid
+        # سجل جديد: نولّد رقم فاتورة كما في الحفظ العادي (تحديث السجل يحافظ على فاتورته)
+        patient = dict(patient)
+        if not patient.get("invoice_no"):
+            patient["invoice_no"] = self._generate_invoice_no()
+        rid = self.db.save_report(
+            patient, rows, tpl_name or "تحاليل إضافية",
+            datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        self._order_saved_ids[gid] = rid
+        return rid
+
+    def save_registration_order(self):
+        """حفظ كل قوالب الطلب: سجل مستقل لكل قالب بنفس رقم المريض."""
+        groups = self._order_groups()
+        if not groups:
+            messagebox.showwarning(
+                T("تنبيه"), T("أضف قالبًا واحدًا على الأقل إلى طلب المريض أولًا."), parent=self
+            )
+            return
+        patient = self._collect_registration_patient()
+        if not patient.get("patient_name"):
+            messagebox.showwarning(
+                T("تنبيه"), T("يجب كتابة اسم المريض قبل حفظ الطلب."), parent=self
+            )
+            try:
+                self.reg_entries["patient_name"].focus_set()
+            except Exception:
+                pass
+            return
+        if not self._require_login(
+            T("يجب تسجيل الدخول لحفظ طلب المريض وتوثيق الحساب.\nهل تريد فتح نافذة تسجيل الدخول الآن؟")
+        ):
+            return
+
+        saved, problems = [], []
+        for gid, tpl_name in groups:
+            try:
+                rid = self._save_single_order(gid, patient=patient)
+                saved.append((tpl_name, rid))
+            except Exception as exc:
+                problems.append(f"{tpl_name or 'قالب'}: {exc}")
+
+        if saved:
+            ids = ", ".join(str(rid) for _tpl, rid in saved)
+            self.log(
+                f"تم حفظ طلب المريض {patient.get('patient_name')} في {len(saved)} سجل: {ids}"
+            )
+            auto_cleared = not problems
+            messagebox.showinfo(
+                T("تم حفظ الطلب"),
+                T(
+                    f"تم حفظ {len(saved)} قالب للمريض بنفس رقم المريض.\n"
+                    f"أرقام السجلات: {ids}\n\n"
+                    + (
+                        "تم تفريغ الطلب وبيانات المريض تلقائيًا لبدء مريض جديد.\n"
+                        "لإدخال النتائج: انقر مرتين على السجل في «سجل البيانات» أو استخدم «تعديل النتيجة»."
+                        if auto_cleared else
+                        "يمكنك الآن بدء إدخال النتائج أو إصلاح القوالب التي لم تُحفظ."
+                    )
+                ),
+            )
+            if auto_cleared:
+                self._reset_registration_order("تم حفظ الطلب وتفريغه تلقائيًا لبدء مريض جديد.")
+                self._clear_registration_patient()
+        if problems:
+            messagebox.showwarning(
+                T("تنبيه"),
+                T("لم يتم حفظ بعض القوالب:\n" + "\n".join(problems)),
+                parent=self,
+            )
+        if saved and self._log_win_alive():
+            self._log_win.refresh()
+
+    def start_results_for_order(self):
+        """فتح القالب المحدد في صفحة تسجيل النتائج لإدخال نتائجه (مع حفظ الطلب إن لم يُحفظ)."""
+        gid = self._selected_order_group()
+        if not gid:
+            messagebox.showwarning(
+                T("تنبيه"), T("اختر القالب المطلوب من جدول الطلب أولًا."), parent=self
+            )
+            return
+        patient = self._collect_registration_patient()
+        if not patient.get("patient_name"):
+            messagebox.showwarning(
+                T("تنبيه"), T("يجب كتابة اسم المريض قبل بدء إدخال النتائج."), parent=self
+            )
+            try:
+                self.reg_entries["patient_name"].focus_set()
+            except Exception:
+                pass
+            return
+        if not self._require_login(
+            T("يجب تسجيل الدخول لبدء إدخال نتائج المريض وتوثيق الحساب.\nهل تريد فتح نافذة تسجيل الدخول الآن؟")
+        ):
+            return
+        try:
+            rid = self._order_saved_ids.get(gid)
+            if rid and self._report_has_results(rid):
+                # الطلب بدأ إدخال نتائجه سابقًا: نكمل على نفس السجل بدل عمل نسخة جديدة
+                rec = self.db.get_report(rid)
+            else:
+                rid = self._save_single_order(gid, patient=patient)
+                rec = self.db.get_report(rid)
+            if not rec:
+                raise ValueError("تعذر قراءة السجل المحفوظ.")
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر بدء إدخال النتائج:\n{exc}"), parent=self)
+            return
+
+        # بيانات التسجيل تبقى مستقلة؛ صفحة تسجيل النتائج تُملأ من السجل المحفوظ نفسه
+        self.load_report_for_edit(rec)
+        self.log(
+            f"بدء إدخال نتائج طلب '{self.order_group_names.get(gid, '')}' (سجل رقم {rid})."
+        )
+
+    # ---------- صفحة الجودة: ضبط جودة الأجهزة ----------
+    def _quality_log_path(self) -> str:
+        return os.path.join(BASE_DIR, "quality_log.json")
+
+    def _load_quality_records(self) -> list:
+        path = self._quality_log_path()
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, list) else []
+        except FileNotFoundError:
+            return []
+        except Exception as exc:
+            self.log(f"تعذر قراءة سجل الجودة: {exc}")
+            return []
+
+    def _save_quality_records(self) -> bool:
+        path = self._quality_log_path()
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(self.quality_records, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:
+            messagebox.showerror(T("خطأ"), T(f"تعذر حفظ سجل الجودة:\n{exc}"), parent=self)
+            return False
+
+    @staticmethod
+    def _quality_status(value, low, high):
+        num = to_number(value)
+        if num is None:
+            return "غير رقمي", ""
+        lo = to_number(low) if str(low or "").strip() else None
+        hi = to_number(high) if str(high or "").strip() else None
+        if lo is None and hi is None:
+            return "بدون مدى", ""
+        if lo is not None and num < lo:
+            return "منخفض", "fail"
+        if hi is not None and num > hi:
+            return "مرتفع", "fail"
+        return "مقبول", "pass"
+
+    def _build_quality_tab(self):
+        """صفحة ضبط جودة الأجهزة: تسجيل قراءة يومية ومقارنتها بالمدى المقبول."""
+        top = ctk.CTkFrame(self.quality_tab)
+        top.pack(fill="x", padx=14, pady=(10, 4))
+        ctk.CTkLabel(top, text=T("ضبط جودة الأجهزة (QC)"), font=F(16, True), anchor="w").pack(
+            fill="x", padx=10, pady=(6, 0)
+        )
+        ctk.CTkLabel(
+            top,
+            text=T("أدخل قراءة الجهاز ومقارنتها بالمدى المقبول. تُحفظ القراءات محليًا في ملف quality_log.json بجانب البرنامج."),
+            font=F(11), text_color="#9AA0A6", anchor="w", justify="right",
+        ).pack(fill="x", padx=10, pady=(0, 6))
+
+        form = ctk.CTkFrame(self.quality_tab)
+        form.pack(fill="x", padx=14, pady=4)
+        labels = (
+            T("الجهاز"), T("اسم الفحص"), T("القراءة"),
+            T("الحد الأدنى"), T("الحد الأعلى"), T("التاريخ"),
+        )
+        for col, text in enumerate(labels):
+            ctk.CTkLabel(form, text=text, font=F(12, True)).grid(
+                row=0, column=col, padx=6, pady=(8, 2), sticky="w"
+            )
+        self.qc_device = ctk.CTkComboBox(
+            form,
+            values=["CBC", "Chemistry", "Coagulation", "Hormones", "Microbiology"],
+            width=150, font=F(12), dropdown_font=F(12),
+        )
+        self.qc_device.grid(row=1, column=0, padx=6, pady=(0, 8), sticky="ew")
+        self.qc_device.set("CBC")
+        self.qc_test = ctk.CTkEntry(
+            form, width=200, font=F(12), placeholder_text=T("مثال: WBC Control Level 1")
+        )
+        self.qc_test.grid(row=1, column=1, padx=6, pady=(0, 8))
+        self.qc_value = ctk.CTkEntry(form, width=90, font=F(12), placeholder_text=T("القيمة"))
+        self.qc_value.grid(row=1, column=2, padx=6, pady=(0, 8))
+        self.qc_low = ctk.CTkEntry(form, width=90, font=F(12), placeholder_text="0")
+        self.qc_low.grid(row=1, column=3, padx=6, pady=(0, 8))
+        self.qc_high = ctk.CTkEntry(form, width=90, font=F(12), placeholder_text="100")
+        self.qc_high.grid(row=1, column=4, padx=6, pady=(0, 8))
+        self.qc_date = ctk.CTkEntry(form, width=110, font=F(12))
+        self.qc_date.grid(row=1, column=5, padx=6, pady=(0, 8))
+        self.qc_date.insert(0, datetime.now().strftime("%d/%m/%Y"))
+        ctk.CTkButton(
+            form, text=T("إضافة قراءة"), width=120, height=32, font=F(12, True),
+            command=self.add_quality_reading,
+        ).grid(row=1, column=6, padx=(8, 10), pady=(0, 8))
+        self.qc_value.bind("<Return>", lambda _e: self.add_quality_reading())
+
+        # شريط أدوات أسفل النموذج (بدل شريط سفلي منفصل حتى لا يُقطع في النوافذ الصغيرة)
+        actions = ctk.CTkFrame(form, fg_color="transparent")
+        actions.grid(row=2, column=0, columnspan=7, sticky="ew", padx=6, pady=(0, 8))
+        actions.grid_columnconfigure(0, weight=1)
+        self.qc_count_lbl = ctk.CTkLabel(actions, text="", font=F(12, True), anchor="w")
+        self.qc_count_lbl.grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(
+            actions, text=T("تحديث"), width=90, height=30, font=F(12),
+            command=self._refresh_quality_view,
+        ).grid(row=0, column=1, padx=4)
+        ctk.CTkButton(
+            actions, text=T("حذف القراءة المحددة"), width=160, height=30,
+            fg_color="#8B2635", hover_color="#641B26", font=F(12),
+            command=self.delete_quality_reading,
+        ).grid(row=0, column=2, padx=4)
+
+        tree_frame = ctk.CTkFrame(self.quality_tab, fg_color="transparent")
+        tree_frame.pack(fill="both", expand=True, padx=14, pady=4)
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "QC.Treeview",
+            background="#2B2B2B", fieldbackground="#2B2B2B", foreground="#E6E6E6",
+            rowheight=27, borderwidth=0,
+        )
+        style.configure(
+            "QC.Treeview.Heading",
+            background="#1F4E78", foreground="#FFFFFF", relief="flat",
+            font=("Tahoma", 10, "bold"),
+        )
+        style.map("QC.Treeview", background=[("selected", "#1E6F50")])
+
+        columns = ("date", "device", "test", "value", "low", "high", "status", "user")
+        headers = {
+            "date": T("التاريخ"), "device": T("الجهاز"), "test": T("الفحص"),
+            "value": T("القراءة"), "low": T("الحد الأدنى"), "high": T("الحد الأعلى"),
+            "status": T("الحالة"), "user": T("الحساب"),
+        }
+        widths = {
+            "date": 110, "device": 130, "test": 220, "value": 90,
+            "low": 90, "high": 90, "status": 90, "user": 120,
+        }
+        self.quality_tree = ttk.Treeview(
+            tree_frame, columns=columns, show="headings",
+            style="QC.Treeview", selectmode="extended",
+        )
+        for col in columns:
+            self.quality_tree.heading(col, text=headers[col], anchor="center")
+            self.quality_tree.column(
+                col, width=widths[col], anchor="w" if col == "test" else "center"
+            )
+        self.quality_tree.tag_configure("pass", background="#1E3B2A", foreground="#D8F5E3")
+        self.quality_tree.tag_configure("fail", background="#4A1F28", foreground="#FFE1E6")
+        tree_frame.grid_rowconfigure(0, weight=1)
+        tree_frame.grid_columnconfigure(0, weight=1)
+        self.quality_tree.grid(row=0, column=0, sticky="nsew")
+        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.quality_tree.yview)
+        vsb.grid(row=0, column=1, sticky="ns")
+        self.quality_tree.configure(yscrollcommand=vsb.set)
+
+        self.quality_records = self._load_quality_records()
+        self._refresh_quality_view()
+
+    def add_quality_reading(self):
+        device = str(self.qc_device.get() or "").strip()
+        test = self.qc_test.get().strip()
+        raw_value = self.qc_value.get().strip()
+        low = self.qc_low.get().strip()
+        high = self.qc_high.get().strip()
+        date_text = self.qc_date.get().strip()
+        if not device or not test or not raw_value:
+            messagebox.showwarning(
+                T("تنبيه"), T("اكتب الجهاز واسم الفحص والقراءة أولًا."), parent=self
+            )
+            return
+        date_value = normalize_date_input(date_text) if date_text else ""
+        if date_text and not date_value:
+            messagebox.showwarning(
+                T("تنبيه"), T("صيغة التاريخ غير صحيحة. استخدم DD/MM/YYYY أو YYYY-MM-DD."), parent=self
+            )
+            return
+        date_value = date_value or datetime.now().strftime("%Y-%m-%d")
+        status, _tag = self._quality_status(raw_value, low, high)
+        user = self.current_user or {}
+        self.quality_records.insert(0, {
+            "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "date": date_value,
+            "device": device,
+            "test": test,
+            "value": raw_value,
+            "low": low,
+            "high": high,
+            "status": status,
+            "username": user.get("username", ""),
+        })
+        if not self._save_quality_records():
+            self.quality_records.pop(0)
+            return
+        self._refresh_quality_view()
+        self.qc_test.delete(0, "end")
+        self.qc_value.delete(0, "end")
+        self._restore_placeholder(self.qc_test)
+        self._restore_placeholder(self.qc_value)
+        self.log(f"تمت إضافة قراءة جودة: {device} / {test} = {raw_value} ({status}).")
+        try:
+            self.qc_test.focus_set()
+        except Exception:
+            pass
+
+    def _refresh_quality_view(self):
+        if not hasattr(self, "quality_tree"):
+            return
+        tree = self.quality_tree
+        children = tree.get_children()
+        if children:
+            tree.delete(*children)
+        for index, rec in enumerate(self.quality_records):
+            computed_status, _computed_tag = self._quality_status(
+                rec.get("value"), rec.get("low"), rec.get("high")
+            )
+            status = rec.get("status") or computed_status
+            tag = "pass" if status == "مقبول" else (
+                "fail" if status in ("مرتفع", "منخفض") else ""
+            )
+            tree.insert("", "end", iid=str(index), values=(
+                rec.get("date") or "-",
+                rec.get("device") or "-",
+                rec.get("test") or "-",
+                rec.get("value") or "-",
+                rec.get("low") or "-",
+                rec.get("high") or "-",
+                status or "-",
+                rec.get("username") or "-",
+            ), tags=(tag,) if tag else ())
+        passed = sum(
+            1 for rec in self.quality_records
+            if (rec.get("status") or self._quality_status(
+                rec.get("value"), rec.get("low"), rec.get("high"))[0]) == "مقبول"
+        )
+        failed = sum(
+            1 for rec in self.quality_records
+            if (rec.get("status") or self._quality_status(
+                rec.get("value"), rec.get("low"), rec.get("high"))[0]) in ("مرتفع", "منخفض")
+        )
+        try:
+            self.qc_count_lbl.configure(
+                text=T(
+                    f"إجمالي القراءات: {len(self.quality_records)} | "
+                    f"مقبولة: {passed} | مرفوضة: {failed}"
+                )
+            )
+        except Exception:
+            pass
+
+    def delete_quality_reading(self):
+        selection = list(self.quality_tree.selection())
+        if not selection:
+            messagebox.showwarning(T("تنبيه"), T("اختر قراءة لحذفها."), parent=self)
+            return
+        if not messagebox.askyesno(
+            T("تأكيد الحذف"), T(f"هل تريد حذف {len(selection)} قراءة من سجل الجودة؟"), parent=self
+        ):
+            return
+        for iid in sorted((int(i) for i in selection), reverse=True):
+            if 0 <= iid < len(self.quality_records):
+                del self.quality_records[iid]
+        self._save_quality_records()
+        self._refresh_quality_view()
 
     # ---------- أدوات ----------
     def log(self, msg: str):
@@ -4123,6 +5653,8 @@ class CBCApp(ctk.CTk):
         # مسح وضع التعديل: العملية التالية ستكون سجلًا جديدًا
         if self._editing_report_id is not None:
             self._editing_report_id = None
+            self._editing_order = False
+            self._edit_carry_rows = []
             try:
                 self.save_btn.configure(text=T("حفظ النتائج"))
             except Exception:
@@ -4290,6 +5822,8 @@ class CBCApp(ctk.CTk):
         if self._editing_report_id is None:
             return
         self._editing_report_id = None
+        self._editing_order = False
+        self._edit_carry_rows = []
         self._pre_edit_template = None
         try:
             self.save_btn.configure(text=T("حفظ النتائج"))
@@ -4314,6 +5848,7 @@ class CBCApp(ctk.CTk):
 
         self.template_combo.configure(values=list(self.config_data["templates"].keys()))
         self.load_template(clean_name, autosave=False)
+        self._refresh_order_template_combo()
         self.log(f"تم إنشاء وحفظ القالب الجديد: '{clean_name}'")
 
     def refresh_current_template(self):
@@ -4337,6 +5872,7 @@ class CBCApp(ctk.CTk):
         self.template_combo.configure(values=list(templates.keys()))
         self.template_var.set(tpl_name)
         self.load_template(tpl_name, autosave=False)
+        self._refresh_order_template_combo()
         self.log(f"تم تحديث القالب '{tpl_name}' من آخر نسخة محفوظة، مع الإبقاء على النتائج المدخلة.")
 
     def delete_current_template(self):
@@ -4356,6 +5892,7 @@ class CBCApp(ctk.CTk):
 
         self.template_combo.configure(values=list(templates.keys()))
         self.load_template(next_tpl)
+        self._refresh_order_template_combo()
         self.log(f"تم حذف القالب '{tpl_to_delete}' والانتقال إلى '{next_tpl}'.")
 
     def _collect_current_template_items(self) -> list[dict]:
@@ -4641,40 +6178,95 @@ class CBCApp(ctk.CTk):
         self._scroll_test_row_into_view(target)
 
     # ---------- نافذة سجل التحاليل (مكتبة كل التحاليل) ----------
-    def open_test_library(self):
-        """نافذة تحوي كل التحاليل (الاسم/الرفرنس/الوحدة)؛ الضغط على التحليل يضيفه للقائمة."""
+    def open_test_library(self, target="home"):
+        """نافذة تحوي كل التحاليل (الاسم/الرفرنس/الوحدة)؛ الضغط على التحليل يضيفه للقائمة.
+        target="register" يضيف التحليل إلى جدول طلب صفحة التسجيل بدل صفحة تسجيل النتائج."""
+        target = "register" if str(target).strip().lower() == "register" else "home"
         existing_win = self._library_win
         try:
             if existing_win is not None and existing_win.winfo_exists():
-                existing_win.deiconify()
-                existing_win.lift()
-                return
+                if getattr(existing_win, "_library_target", "home") == target:
+                    if target == "register":
+                        # تحديث القالب المعروض ليطابق اختيار صفحة التسجيل الحالي
+                        try:
+                            var = getattr(existing_win, "_library_template_var", None)
+                            tpl = ""
+                            gid = self._selected_order_group()
+                            if gid:
+                                tpl = self.order_group_names.get(gid, "")
+                            if not tpl:
+                                tpl = str(self.reg_template_var.get() or "").strip()
+                            if var is not None and tpl:
+                                var.set(tpl)
+                        except Exception:
+                            pass
+                    existing_win.deiconify()
+                    existing_win.lift()
+                    return
+                # النافذة مفتوحة لصفحة أخرى: نغلقها ونفتحها بالهدف المطلوب
+                existing_win.destroy()
+                self._library_win = None
         except Exception:
             pass
 
         win = ctk.CTkToplevel(self)
         self._library_win = win
-        win.title(T("سجل التحاليل"))
-        win.geometry("820x640")
+        win._library_target = target
+        win.title(
+            T("سجل التحاليل — إضافة إلى طلب التسجيل")
+            if target == "register" else T("سجل التحاليل")
+        )
+        win.geometry("900x640")
         win.minsize(680, 460)
         win.transient(self)
         register_child_window(win)
         set_window_icon(win)
 
+        lib_template_var = None
         top = ctk.CTkFrame(win, fg_color="transparent")
         top.pack(fill="x", padx=14, pady=(12, 4))
         ctk.CTkLabel(top, text=T("سجل التحاليل"), font=F(15, True)).pack(side="right", padx=(6, 10))
         search_box = ctk.CTkFrame(top, fg_color="transparent")
         search_box.pack(side="left", padx=6)
         ctk.CTkLabel(
-            search_box, text=T("ابحث في سجل التحاليل:"), font=F(12, True)
+            search_box, text=T(": البحث :"), font=F(12, True)
         ).pack(side="right", padx=(8, 6))
         search_var = tk.StringVar()
         search_entry = ctk.CTkEntry(
-            search_box, textvariable=search_var, width=280, font=F(12),
+            search_box, textvariable=search_var, width=240, font=F(12),
             placeholder_text=T("ابحث باسم التحليل..."),
         )
         search_entry.pack(side="left", padx=(0, 4))
+
+        # في سجل التحاليل الخاص بصفحة التسجيل: اختيار القالب بجانب البحث مباشرة
+        if target == "register":
+            template_names = list((self.config_data or {}).get("templates", {}).keys())
+            default_tpl = ""
+            selected_gid = self._selected_order_group()
+            if selected_gid:
+                default_tpl = self.order_group_names.get(selected_gid, "")
+            if not default_tpl:
+                try:
+                    default_tpl = str(self.reg_template_var.get() or "").strip()
+                except Exception:
+                    default_tpl = ""
+            if not default_tpl:
+                default_tpl = self.current_template_name
+            if template_names and default_tpl not in template_names:
+                default_tpl = template_names[0]
+            ctk.CTkLabel(
+                search_box, text=T("القالب:"), font=F(12, True)
+            ).pack(side="left", padx=(10, 4))
+            lib_template_var = tk.StringVar(value=default_tpl)
+            lib_template_combo = ctk.CTkComboBox(
+                search_box, values=template_names or [default_tpl],
+                variable=lib_template_var, width=190, font=F(12), dropdown_font=F(12),
+            )
+            lib_template_combo.pack(side="left", padx=(0, 4))
+            win._library_template_var = lib_template_var
+            win._library_search_box = search_box
+            win._library_template_combo = lib_template_combo
+
         count_lbl = ctk.CTkLabel(top, text="", font=F(11))
         count_lbl.pack(side="left", padx=6)
 
@@ -4722,8 +6314,14 @@ class CBCApp(ctk.CTk):
 
         ctk.CTkLabel(
             win,
-            text=T("اكتب اسم التحليل غير الموجود واضغط إضافة ليُحفظ في سجل التحاليل. "
-                   "انقر مرتين على أي تحليل لإضافته إلى قائمة التحاليل الحالية."),
+            text=T(
+                "اكتب اسم التحليل غير الموجود واضغط إضافة ليُحفظ في سجل التحاليل. "
+                + (
+                    "انقر مرتين على أي تحليل لإضافته إلى القالب المحدد أعلى النافذة."
+                    if target == "register" else
+                    "انقر مرتين على أي تحليل لإضافته إلى قائمة التحاليل الحالية."
+                )
+            ),
             font=F(11),
         ).pack(fill="x", padx=18, pady=(0, 4))
 
@@ -4769,10 +6367,21 @@ class CBCApp(ctk.CTk):
         status_lbl.pack(fill="x", padx=18, pady=(0, 8))
 
         def add_item(lib_item: dict):
-            added = self._add_test_from_library(lib_item)
+            chosen_tpl = None
+            if lib_template_var is not None:
+                try:
+                    chosen_tpl = lib_template_var.get().strip()
+                except Exception:
+                    chosen_tpl = None
+            added = self._add_test_from_library(
+                lib_item, target=target, template=chosen_tpl
+            )
             try:
                 if added:
-                    status_lbl.configure(text=T(f"تمت الإضافة: {lib_item.get('name', '')}"))
+                    suffix = f" ← {chosen_tpl}" if (target == "register" and chosen_tpl) else ""
+                    status_lbl.configure(
+                        text=T(f"تمت الإضافة: {lib_item.get('name', '')}{suffix}")
+                    )
                 else:
                     status_lbl.configure(text=T(f"موجود بالفعل: {lib_item.get('name', '')}"))
             except Exception:
@@ -4894,8 +6503,92 @@ class CBCApp(ctk.CTk):
         render()
         search_entry.focus_set()
 
-    def _add_test_from_library(self, lib_item: dict) -> bool:
-        """إضافة تحليل من سجل التحاليل إلى قائمة التحاليل بالرفرنس والوحدة. يرجع True إن أضاف."""
+    def _add_library_test_to_order(self, lib_item: dict, template: str = None) -> bool:
+        """إضافة تحليل من سجل التحاليل إلى جدول طلب صفحة التسجيل (وليس لصفحة تسجيل النتائج)."""
+        name = str(lib_item.get("name") or "").strip()
+        if not name or not hasattr(self, "order_tree"):
+            return False
+
+        chosen = str(template or "").strip()
+        gid = None
+        if chosen:
+            # القالب المحدد داخل نافذة سجل التحاليل له الأولوية
+            for candidate, tpl_name in self.order_group_names.items():
+                if canon(tpl_name) == canon(chosen):
+                    gid = candidate
+                    break
+            template = chosen
+        else:
+            gid = self._selected_order_group()
+            try:
+                template = str(self.reg_template_var.get() or "").strip()
+            except Exception:
+                template = ""
+            template = template or self.current_template_name
+
+            # لا يوجد قالب محدد في الجدول: نستخدم مجموعة القالب الحالي إن وُجدت أو ننشئها
+            if not gid:
+                for candidate, tpl_name in self.order_group_names.items():
+                    if canon(tpl_name) == canon(template):
+                        gid = candidate
+                        break
+        if not gid:
+            if not template:
+                return False
+            self._order_seq += 1
+            gid = f"g{self._order_seq}"
+            self.order_tree.insert(
+                "", "end", iid=gid, text=template, open=True, tags=("group",),
+                values=("", "", "", ""),
+            )
+            self.order_group_names[gid] = template
+
+        # مزامنة اختيار القالب في صفحة التسجيل مع القالب الذي أُضيف إليه التحليل
+        try:
+            self.reg_template_var.set(template)
+        except Exception:
+            pass
+
+        existing = {
+            canon(self.order_tree.item(child, "text"))
+            for child in self.order_tree.get_children(gid)
+        }
+        if canon(name) in existing:
+            self.log(f"التحليل '{name}' موجود بالفعل في طلب القالب '{self.order_group_names.get(gid, '')}'.")
+            return False
+
+        ref_val = str(lib_item.get("ref") or lib_item.get("ref_male") or "")
+        self._order_insert_test(
+            gid, name, ref_val,
+            str(lib_item.get("unit") or ""), str(lib_item.get("price") or ""),
+        )
+        try:
+            self.order_tree.item(gid, open=True)
+            self.order_tree.selection_set(gid)
+            children = self.order_tree.get_children(gid)
+            if children:
+                self.order_tree.see(children[-1])
+        except Exception:
+            pass
+
+        try:
+            self.order_status_lbl.configure(
+                text=T(f"تمت إضافة {name} إلى طلب القالب: {self.order_group_names.get(gid, '')}")
+            )
+        except Exception:
+            pass
+        self.log(
+            f"تمت إضافة التحليل '{name}' من سجل التحاليل إلى طلب التسجيل "
+            f"({self.order_group_names.get(gid, '')})."
+        )
+        return True
+
+    def _add_test_from_library(self, lib_item: dict, target: str = "home",
+                               template: str = None) -> bool:
+        """إضافة تحليل من سجل التحاليل إلى قائمة التحاليل بالرفرنس والوحدة. يرجع True إن أضاف.
+        target="register" يضيف إلى طلب صفحة التسجيل، وtemplate يحدد القالب المستهدف."""
+        if str(target).strip().lower() == "register":
+            return self._add_library_test_to_order(lib_item, template=template)
         name = str(lib_item.get("name") or "").strip()
         if not name:
             return False
@@ -5248,7 +6941,7 @@ class CBCApp(ctk.CTk):
 
     def _force_upper_patient_no(self, _event=None):
         """إبقاء رقم المريض بأحرف كبيرة دائمًا."""
-        entry = self.patient_no_entry
+        entry = getattr(_event, "widget", None) or self.patient_no_entry
         try:
             value = entry.get()
         except Exception:
@@ -5376,6 +7069,11 @@ class CBCApp(ctk.CTk):
         """تحميل سجل محفوظ في صفحة تسجيل البيانات لتعديله وحفظه بنفس رقم السجل."""
         if not rec:
             return
+        # التعديل يتم في صفحة تسجيل النتائج حتى لو فُتح السجل من تبويب سجل البيانات
+        try:
+            self.show_home_page()
+        except Exception:
+            pass
         patient = dict(rec.get("patient") or {})
         if self._editing_report_id is None:
             # نتذكر القالب المعروض الآن لاستعادة صفوفه الكاملة بعد انتهاء التعديل
@@ -5414,12 +7112,15 @@ class CBCApp(ctk.CTk):
             name, value, ref, unit, price = (list(row) + ["", "", "", "", ""])[:5]
             name = str(name or "").strip()
             value = str(value or "").strip()
-            # في وضع التعديل نعرض التحاليل التي لها نتائج فقط
-            if name and value:
+            if name:
                 saved_rows.append((
                     name, value, str(ref or ""),
                     str(unit or ""), str(price or ""),
                 ))
+        # سجل طلب تحاليل: يحتوي صفوفًا بلا نتائج؛ نعرضها كلها لإدخال النتائج لاحقًا
+        self._editing_order = bool(saved_rows) and any(
+            not str(r[1]).strip() for r in saved_rows
+        )
         saved_keys = {canon(row[0]) for row in saved_rows if canon(row[0])}
 
         target_template = template
@@ -5446,9 +7147,11 @@ class CBCApp(ctk.CTk):
         self.last_text = ""
         self.last_raw_text = ""
         self._last_focus = (None, None)
+        self._edit_carry_rows = []
 
-        # وضع التعديل يعرض صفوف السجل التي لها نتائج فقط، دون تغيير ما تعرضه القوالب:
-        # لا نحمّل القالب كاملًا هنا، وبعد الحفظ/الإنهاء تُعاد صفوف القالب كاملة كما هي.
+        # لا نغيّر القالب: نعرض تحاليل القالب نفسه كاملة، ونضع نتائج السجل
+        # على التحاليل المطابقة فقط. أي تحليل في السجل غير موجود بالقالب
+        # لا يُضاف إلى القالب ولا يظهر، لكنه يبقى محفوظًا عند حفظ التعديل.
         if target_template and target_template != self.current_template_name:
             self.current_template_name = target_template
         if target_template:
@@ -5457,11 +7160,42 @@ class CBCApp(ctk.CTk):
             self.template_var.set(self.current_template_name)
 
         self._clear_test_rows()
+
+        saved_by_key = {}
         for row in saved_rows:
-            self._append_test_item(
-                name=row[0], ref_val=row[2], unit_val=row[3],
-                result_val=row[1], price_val=row[4],
-            )
+            key = canon(row[0])
+            if key and key not in saved_by_key:
+                saved_by_key[key] = row
+
+        template_items = list(self.config_data["templates"].get(target_template) or [])
+        template_keys = set()
+        if template_items:
+            for cfg in template_items:
+                name = str(cfg.get("name", "") or "")
+                key = canon(name)
+                template_keys.add(key)
+                match = saved_by_key.get(key)
+                ref_f = cfg.get("ref", "")
+                ref_m = cfg.get("ref_male", "")
+                self._append_test_item(
+                    name=name,
+                    ref_val=ref_f,
+                    unit_val=cfg.get("unit", ""),
+                    result_val=(match[1] if match else ""),
+                    ref_male=ref_m,
+                    price_val=cfg.get("price", ""),
+                )
+            # تحاليل السجل غير الموجودة في القالب: لا تُعرض ولا تُضاف للقالب
+            self._edit_carry_rows = [
+                row for row in saved_rows if canon(row[0]) not in template_keys
+            ]
+        else:
+            # لا يوجد قالب مطابق: نعرض صفوف السجل كما هي حتى لا تختفي النتائج
+            for row in saved_rows:
+                self._append_test_item(
+                    name=row[0], ref_val=row[2], unit_val=row[3],
+                    result_val=row[1], price_val=row[4],
+                )
         self._render_all_rows_in_order()
 
         self.save_btn.configure(text=T("حفظ التعديل"))
@@ -5469,7 +7203,42 @@ class CBCApp(ctk.CTk):
         self.log(f"تم فتح السجل رقم {self._editing_report_id} للتعديل ({label}).")
 
     # ---------- تسجيل الدخول والتوثيق ----------
-    def open_login(self):
+    def _require_login(self, message: str = "", on_login=None) -> bool:
+        """التأكد من وجود حساب مسجل الدخول قبل حفظ أو تسجيل بيانات المريض."""
+        user = self.current_user or {}
+        if str(user.get("username") or "").strip():
+            return True
+        if messagebox.askyesno(
+            T("تسجيل الدخول"),
+            message or T("يجب تسجيل الدخول أولاً لتوثيق الحساب مع بيانات المريض.\nهل تريد فتح نافذة تسجيل الدخول الآن؟"),
+            parent=self,
+        ):
+            self._after_login = on_login if callable(on_login) else None
+            self.open_login()
+        return False
+
+    def _startup_login_check(self):
+        """استعادة جلسة «البقاء متصلاً» أو عرض نافذة الدخول الإلزامية قبل أي استخدام."""
+        try:
+            session = load_login_session()
+        except Exception:
+            session = None
+        if session:
+            try:
+                user, _error = self.db.authenticate(
+                    session.get("username", ""), session.get("password", ""),
+                    record_login=False,
+                )
+            except Exception:
+                user = None
+            if user is not None:
+                self.apply_login(user)
+                self.log("تم استعادة جلسة الدخول المحفوظة.")
+                return
+            clear_login_session()
+        self.open_login(modal=True)
+
+    def open_login(self, modal: bool = False):
         try:
             if self._login_win is not None and self._login_win.winfo_exists():
                 self._login_win.deiconify()
@@ -5477,11 +7246,13 @@ class CBCApp(ctk.CTk):
                 return
         except Exception:
             pass
-        self._login_win = LoginWindow(self, self.db)
+        self._login_win = LoginWindow(self, self.db, modal=modal)
 
     def apply_login(self, user):
         """تطبيق الحساب المسجل الدخول واستخدامه كاسم توثيق لكل عملية."""
         self.current_user = user
+        if not user:
+            clear_login_session()
         self._refresh_user_indicator()
         if user:
             label = user.get("display_name") or user.get("username")
@@ -5490,6 +7261,13 @@ class CBCApp(ctk.CTk):
             self.log("تم تسجيل الخروج.")
         if self._log_win_alive():
             self._log_win.refresh()
+        action = self._after_login
+        self._after_login = None
+        if user and callable(action):
+            try:
+                self.after(200, action)
+            except Exception:
+                pass
 
     def _refresh_user_indicator(self):
         user = self.current_user
@@ -5556,6 +7334,7 @@ class CBCApp(ctk.CTk):
         # قاعدة مختلفة قد تحتوي حسابات مختلفة؛ نعيد تسجيل الدخول لتجنب الالتباس
         if self.current_user:
             self.current_user = None
+            clear_login_session()
             self._refresh_user_indicator()
 
         self.log(f"تم استخدام قاعدة البيانات: {self.db_path}")
@@ -5612,6 +7391,7 @@ class CBCApp(ctk.CTk):
         ):
             return
         self.apply_login(None)
+        self.open_login(modal=True)
 
     def _on_save_shortcut(self, _event=None):
         """اختصار F10: حفظ النتائج من أي مكان في النافذة الرئيسية."""
@@ -5653,7 +7433,15 @@ class CBCApp(ctk.CTk):
         for it in self.test_items:
             t_name = it["name_entry"].get().strip()
             raw_res = it["result_entry"].get().strip()
-            if not t_name or not raw_res:
+            if not t_name:
+                continue
+            ref_text = limit_ref_decimals(it["ref_entry"].get().strip())
+            unit_text = it["unit_entry"].get().strip()
+            price_text = limit_decimals(it["price_entry"].get().strip())
+            if not raw_res:
+                # في سجل طلب تحاليل نحتفظ بكل التحاليل حتى التي لم تُدخل بعد
+                if self._editing_order:
+                    rows.append((t_name, "", ref_text, unit_text, price_text))
                 continue
             # تنسيق القيمة كالنسخة الأصلية مع الحفاظ على القيم الوصفية، والصفر لا يُحفظ
             formatted = limit_decimals(format_value(raw_res, t_name, keep=True))
@@ -5665,15 +7453,32 @@ class CBCApp(ctk.CTk):
                 continue
             rows.append((
                 t_name, formatted,
-                limit_ref_decimals(it["ref_entry"].get().strip()),
-                it["unit_entry"].get().strip(),
-                limit_decimals(it["price_entry"].get().strip()),
+                ref_text,
+                unit_text,
+                price_text,
             ))
+
+        # تحاليل السجل غير المعروضة ضمن القالب تبقى كما هي عند حفظ التعديل (دون إضافتها للقالب)
+        if editing_id is not None and getattr(self, "_edit_carry_rows", None):
+            present = {canon(str(r[0])) for r in rows}
+            for row in self._edit_carry_rows:
+                name, value, ref, unit, price = (list(row) + ["", "", "", "", ""])[:5]
+                name = str(name or "").strip()
+                key = canon(name)
+                if not name or key in present:
+                    continue
+                value = str(value or "").strip()
+                if not value and not self._editing_order:
+                    continue
+                rows.append((
+                    name, value, str(ref or ""), str(unit or ""), str(price or "")
+                ))
+                present.add(key)
 
         if ignored_zero:
             self.log(f"تم تجاهل النتائج الصفرية: {', '.join(ignored_zero)}")
 
-        if not rows:
+        if not any(str(r[1]).strip() for r in rows):
             messagebox.showwarning(T("لا توجد نتائج"), T("لا يوجد أي تحليل له قيمة لحفظها."))
             return
 
@@ -5701,6 +7506,7 @@ class CBCApp(ctk.CTk):
                 T(f"تم حفظ تعديل النتيجة بنجاح.\nرقم السجل: {report_id}\nعدد التحاليل: {len(rows)}\nالحساب: {operator}"),
             )
             self._editing_report_id = None
+            self._editing_order = False
             try:
                 self.save_btn.configure(text=T("حفظ النتائج"))
             except Exception:
@@ -5726,13 +7532,70 @@ class CBCApp(ctk.CTk):
             return False
 
     def open_results_log(self):
-        """فتح نافذة سجل النتائج المحفوظة في قاعدة البيانات."""
-        if self._log_win_alive():
-            self._log_win.deiconify()
-            self._log_win.lift()
-            self._log_win.refresh()
+        """فتح صفحة سجل البيانات المحفوظة داخل التبويب العلوي."""
+        page = self._ensure_results_page()
+        try:
+            self.main_tabs.set(self.data_tab_name)
+        except Exception:
+            pass
+        try:
+            page.after(10, page.refresh)
+        except Exception:
+            pass
+
+    def _on_main_tab_changed(self):
+        """التحميل الكسول لسجل البيانات وصفحة الجودة، دون مزامنة بيانات المرضى بين الصفحتين."""
+        try:
+            name = self.main_tabs.get()
+        except Exception:
             return
-        self._log_win = ResultsLogWindow(self, self.db)
+        self._last_main_tab = name
+        try:
+            if name == self.register_tab_name:
+                self._refresh_order_template_combo()
+            elif name == self.data_tab_name:
+                page = self._ensure_results_page()
+                page.after(10, page.refresh)
+            elif name == self.quality_tab_name:
+                self._refresh_quality_view()
+        except Exception:
+            pass
+
+    def _ensure_results_page(self):
+        if not self._log_win_alive():
+            self._log_win = ResultsLogPage(self.data_tab, self, self.db)
+            self._log_win.pack(fill="both", expand=True)
+        return self._log_win
+
+    def show_home_page(self):
+        try:
+            self.main_tabs.set(self.home_tab_name)
+        except Exception:
+            pass
+
+    def open_current_patient_history(self):
+        """عرض سجل المريض الحالي من صفحة تسجيل النتائج حسب رقم المريض."""
+        patient_no = self.patient_no_entry.get().strip()
+        if not patient_no:
+            messagebox.showwarning(
+                T("سجل المريض"),
+                T("أدخل رقم المريض أولًا لعرض سجله."),
+                parent=self,
+            )
+            try:
+                self.patient_no_entry.focus_set()
+            except Exception:
+                pass
+            return
+        try:
+            if self._patient_win is not None and self._patient_win.winfo_exists():
+                self._patient_win.load_patient(patient_no)
+                self._patient_win.deiconify()
+                self._patient_win.lift()
+                return
+        except Exception:
+            pass
+        self._patient_win = PatientHistoryWindow(self, self.db, patient_no)
 
     def _ensure_db_preview_path(self) -> str:
         if not self._db_preview_path:
@@ -5789,6 +7652,7 @@ class CBCApp(ctk.CTk):
             messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء معاينة السجل:\n{exc}"))
 
     def _on_app_close(self):
+        self._closing = True
         if getattr(self, "_backup_job", None) is not None:
             try:
                 self.after_cancel(self._backup_job)
