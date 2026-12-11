@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import sqlite3
+import time
 from datetime import datetime, timedelta
 
 try:  # فك السجلات القديمة فقط (DPAPI)؛ القاعدة الجديدة تُحفظ كنص عادي مشترك
@@ -174,6 +175,8 @@ class LabDatabase:
         self.db_path = db_path
         self._conn = None
         self._patient_cache: dict = {}  # ذاكرة مؤقتة لبيانات المرضى المفكوكة (تسريع البحث)
+        self._templates_cache = None
+        self._templates_cache_at = 0.0
         self.connect()
 
     # ------------------------------------------------------------------
@@ -215,6 +218,8 @@ class LabDatabase:
             return
         self.close()
         self.db_path = new_path
+        self._patient_cache.clear()
+        self._templates_cache = None
         try:
             self.connect()
         except Exception:
@@ -426,6 +431,7 @@ class LabDatabase:
             )
             report_id = int(cur.lastrowid)
         self._patient_cache[report_id] = data
+        self._templates_cache = None
         return report_id
 
     def update_report(self, report_id: int, patient: dict, rows, template: str = None,
@@ -471,6 +477,7 @@ class LabDatabase:
             conn.execute("DELETE FROM report_tests WHERE report_id = ?", (int(report_id),))
 
         self._patient_cache[int(report_id)] = data
+        self._templates_cache = None
         actor = str(username or data.get("operator_name") or "").strip()
         self.log_audit(
             "report_edit", int(report_id), actor,
@@ -503,12 +510,14 @@ class LabDatabase:
         date_from = (date_from or "").strip()
         date_to = (date_to or "").strip()
 
+        # مقارنة نصية مباشرة على created_at حتى يستخدم SQLite الفهرس idx_reports_created
+        # (استخدام date() حول العمود كان يمنع الفهرس ويجعل «اليوم» يمسح كل السجلات).
         if date_from:
-            sql.append("AND date(r.created_at) >= date(?)")
-            args.append(date_from)
+            sql.append("AND r.created_at >= ?")
+            args.append(f"{date_from} 00:00:00")
         if date_to:
-            sql.append("AND date(r.created_at) <= date(?)")
-            args.append(date_to)
+            sql.append("AND r.created_at <= ?")
+            args.append(f"{date_to} 23:59:59")
 
         result = conn.execute(" ".join(sql), args).fetchall()
 
@@ -535,6 +544,8 @@ class LabDatabase:
 
             data = dict(row)
             data.update(patient)
+            # لا نُبقي الكتلة الكبيرة في نتائج البحث (تُقرأ عند فتح السجل فقط)
+            data.pop("secure_blob", None)
             legacy_count = int(data.pop("legacy_tests_count", 0) or 0)
             data["tests_count"] = int(row["tests_count"] or 0) or legacy_count
 
@@ -551,14 +562,23 @@ class LabDatabase:
         return [data for _key, data in keyed]
 
     def list_templates(self):
-        """أسماء القوالب الموجودة فعليًا في السجلات غير المحذوفة، مرتبة أبجديًا."""
+        """أسماء القوالب الموجودة فعليًا في السجلات غير المحذوفة، مرتبة أبجديًا.
+
+        تُحفظ النتيجة دقيقة واحدة لأن النوافذ تطلبها مرتين عند كل فتح/تحديث،
+        مع انتهاء صلاحية قصير ليظهر أي قالب جديد من جهاز آخر.
+        """
+        now = time.monotonic()
+        if self._templates_cache is not None and now - self._templates_cache_at < 60:
+            return list(self._templates_cache)
         conn = self.connect()
         rows = conn.execute(
             "SELECT DISTINCT template FROM reports "
             "WHERE deleted_at = '' AND TRIM(template) <> '' "
             "ORDER BY template COLLATE NOCASE ASC"
         ).fetchall()
-        return [str(row[0]) for row in rows]
+        self._templates_cache = [str(row[0]) for row in rows]
+        self._templates_cache_at = now
+        return list(self._templates_cache)
 
     def get_patient_history(self, patient_no: str):
         """كل سجلات رقم المريض نفسه (بلا تحديد تاريخ)، الأحدث أولًا."""
@@ -609,6 +629,55 @@ class LabDatabase:
             "template": row["template"],
             "created_at": row["created_at"],
         }
+
+    def get_reports(self, report_ids):
+        """قراءة عدة سجلات كاملة بأمر واحد (بدل رحلة شبكة لكل سجل).
+
+        يرجع قاموسًا {رقم السجل: السجل} بنفس صيغة get_report.
+        """
+        ids = []
+        for rid in report_ids or []:
+            try:
+                ids.append(int(rid))
+            except (TypeError, ValueError):
+                continue
+        if not ids:
+            return {}
+        conn = self.connect()
+        result = {}
+        # تقسيم القائمة إلى دفعات صغيرة لتجنب حدّ المتغيرات في SQLite
+        for start in range(0, len(ids), 400):
+            chunk = ids[start:start + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT * FROM reports WHERE deleted_at = '' AND id IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                if (row["secure_blob"] or "").strip():
+                    patient, tests = self._unpack_secure(row["secure_blob"])
+                    patient = {k: patient.get(k, "") for k in PATIENT_FIELDS}
+                    self._patient_cache[row["id"]] = patient
+                else:
+                    patient = self._legacy_patient(row)
+                    legacy = conn.execute(
+                        "SELECT name, value, ref, unit, price FROM report_tests "
+                        "WHERE report_id = ? ORDER BY position, id",
+                        (int(row["id"]),),
+                    ).fetchall()
+                    tests = [
+                        (_unprotect_text(t["name"] or ""), _unprotect_text(t["value"] or ""),
+                         t["ref"] or "", t["unit"] or "", t["price"] or "")
+                        for t in legacy
+                    ]
+                result[int(row["id"])] = {
+                    "id": row["id"],
+                    "patient": patient,
+                    "rows": tests,
+                    "template": row["template"],
+                    "created_at": row["created_at"],
+                }
+        return result
 
     def count(self) -> int:
         return int(self.connect().execute(
@@ -939,6 +1008,7 @@ class LabDatabase:
                  _protect_text(f"حذف سجل المريض: {patient.get('patient_name') or '-'}"), now),
             )
         self._patient_cache.pop(int(report_id), None)
+        self._templates_cache = None
         return True
 
     # ------------------------------------------------------------------
@@ -984,6 +1054,39 @@ class LabDatabase:
         if glob.glob(os.path.join(target_dir, f"lab_results-{today}-*.db")):
             return ""
         return self.create_backup(target_dir, keep)
+
+    def auto_backup_standalone(self, keep: int = 20, backup_dir: str = "") -> str:
+        """نسخة احتياطية يومية عبر اتصال قراءة مستقل (يمكن تشغيلها في خيط خلفي).
+
+        لا تستخدم اتصال الواجهة الحالي، لذا لا تُجمّد البرنامج أثناء نسخ قاعدة على الشبكة.
+        """
+        target_dir = backup_dir or self._backup_dir()
+        today = datetime.now().strftime("%Y%m%d")
+        try:
+            if glob.glob(os.path.join(target_dir, f"lab_results-{today}-*.db")):
+                return ""
+        except Exception:
+            pass
+        os.makedirs(target_dir, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        target = os.path.join(target_dir, f"lab_results-{stamp}.db")
+        src = sqlite3.connect(self.db_path, timeout=30)
+        try:
+            dst = sqlite3.connect(target)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+        except Exception:
+            try:
+                os.remove(target)
+            except OSError:
+                pass
+            raise
+        finally:
+            src.close()
+        self._prune_backups(target_dir, keep)
+        return target
 
     @staticmethod
     def _prune_backups(backup_dir: str, keep: int) -> None:

@@ -294,40 +294,27 @@
     ],
     "كيمياء الدم (Chemistry)": [
       {
-        "name": "AST (Serum)",
-        "ref": "Up to 40",
-        "unit": "U/L",
-        "price": ""
-      },
-      {
         "name": "ALT (Serum)",
         "ref": "Up to 50",
         "unit": "U/L",
         "price": ""
       },
       {
-        "name": "Urea(Serum)",
-        "ref": "14 - 50",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "Creatinine (Serum)",
-        "ref": "0.6 - 1.4",
-        "unit": "mg/dL",
-        "price": ""
-      },
-      {
-        "name": "Uric Acid(Serum)",
-        "ref": "2.6 - 6",
-        "ref_male": "3.5 - 7.2",
-        "unit": "mg/dL",
+        "name": "AST (Serum)",
+        "ref": "Up to 40",
+        "unit": "U/L",
         "price": ""
       },
       {
         "name": "Albumin(Serum)",
         "ref": "3.5 - 5",
         "unit": "g/dl",
+        "price": ""
+      },
+      {
+        "name": "Creatinine (Serum)",
+        "ref": "0.6 - 1.4",
+        "unit": "mg/dL",
         "price": ""
       },
       {
@@ -352,6 +339,19 @@
         "name": "CalciumIonized(Ca++)(Serum)",
         "ref": "1.1 - 1.3",
         "unit": "mmol/l",
+        "price": ""
+      },
+      {
+        "name": "Uric Acid(Serum)",
+        "ref": "2.6 - 6",
+        "ref_male": "3.5 - 7.2",
+        "unit": "mg/dL",
+        "price": ""
+      },
+      {
+        "name": "Urea(Serum)",
+        "ref": "14 - 50",
+        "unit": "mg/dL",
         "price": ""
       },
       {
@@ -449,25 +449,25 @@
     ],
     "الأورام والهرمونات (Tumors & Hormones)": [
       {
-        "name": "(CEA)",
+        "name": "Carcino-Embryonic Antigen (CEA)",
         "ref": "Non-Smoker: < 3.0 / Smoker: < 5.0",
         "unit": "ng/mL",
         "price": ""
       },
       {
-        "name": "(CA 19-9)",
+        "name": "Cancer Antigen (CA 19-9)",
         "ref": "Up to 37",
         "unit": "U/mL",
         "price": ""
       },
       {
-        "name": "(CA 15.3)",
+        "name": "Cancer Antigen (CA 15.3)",
         "ref": "Up to 30",
         "unit": "U/mL",
         "price": ""
       },
       {
-        "name": "(CA 125)",
+        "name": "Cancer Antigen (CA 125)",
         "ref": "Up to 35",
         "unit": "U/mL",
         "price": ""
@@ -491,12 +491,6 @@
         "price": ""
       },
       {
-        "name": "(AFP)",
-        "ref": "Up to 10 (Non-pregnant)",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
         "name": "Thyroglobulin In Serum",
         "ref": "1.4 – 78 (or < 55)",
         "unit": "ng/mL",
@@ -510,25 +504,25 @@
       },
       {
         "name": "T4 (Free)",
-        "ref": "0.8 - 1.8",
+        "ref": "0.8 – 1.8",
         "unit": "ng/dL",
         "price": ""
       },
       {
         "name": "T3 (Free)",
-        "ref": "2.3 - 4.2",
+        "ref": "2.3 – 4.2",
         "unit": "pg/mL",
         "price": ""
       },
       {
         "name": "TSH",
-        "ref": "0.4 - 4",
+        "ref": "0.4 – 4.0",
         "unit": "mIU/L",
         "price": ""
       },
       {
         "name": "Parathyroid Hormone (PTH)",
-        "ref": "15 - 65",
+        "ref": "15 – 65",
         "unit": "pg/mL",
         "price": ""
       },
@@ -541,44 +535,44 @@
       {
         "name": "FSH in serum",
         "ref": "Follicular 3.5–12.5, Mid 4.7–21.5, Luteal 1.7–7.7, Postmenop 25.8–134.8",
-        "ref_male": "1.5 - 12.4",
         "unit": "mIU/mL",
-        "price": ""
+        "price": "",
+        "ref_male": "1.5–12.4"
       },
       {
         "name": "LH In Serum",
         "ref": "Follicular 2.4–12.6, Mid 14–95.6, Luteal 1.0–11.4, Postmenop 7.7–58.5",
-        "ref_male": "1.7 - 8.6",
         "unit": "mIU/mL",
-        "price": ""
+        "price": "",
+        "ref_male": "1.7–8.6"
       },
       {
         "name": "Estradiol E2 In Serum",
         "ref": "Follicular 12.5–166, Mid 85.8–498, Luteal 43.8–211, Postmenop < 55",
-        "ref_male": "11 - 44",
         "unit": "pg/mL",
-        "price": ""
+        "price": "",
+        "ref_male": "11–44"
       },
       {
         "name": "Testosterone In Serum",
-        "ref": "8 - 48",
-        "ref_male": "249 - 836",
+        "ref": "8 – 48",
         "unit": "ng/dL",
-        "price": ""
+        "price": "",
+        "ref_male": "249 – 836"
       },
       {
         "name": "Free Testosterone In Serum",
-        "ref": "0.1 - 4.2",
-        "ref_male": "5 - 21",
+        "ref": "0.1 – 4.2",
         "unit": "pg/mL",
-        "price": ""
+        "price": "",
+        "ref_male": "5.0 – 21.0"
       },
       {
         "name": "Prolactin In Serum",
-        "ref": "4.8 - 23.3",
-        "ref_male": "4 - 15.2",
+        "ref": "4.8 – 23.3",
         "unit": "ng/mL",
-        "price": ""
+        "price": "",
+        "ref_male": "4.0 – 15.2"
       },
       {
         "name": "Quantitative B-Hcg",
@@ -588,46 +582,22 @@
       },
       {
         "name": "Cortisol-Pm In Serum",
-        "ref": "2.3 - 11.9",
+        "ref": "2.3 – 11.9",
         "unit": "µg/dL",
         "price": ""
       },
       {
         "name": "Cortisol-Am In Serum",
-        "ref": "6.2 - 19.4",
+        "ref": "6.2 – 19.4",
         "unit": "µg/dL",
         "price": ""
       },
       {
         "name": "Progesterone In Serum",
         "ref": "Follicular 0.1–0.9, Luteal 1.8–24",
-        "ref_male": "< 0.2",
         "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "Carcino-Embryonic Antigen (CEA)",
-        "ref": "Non-Smoker: < 3.0 / Smoker: < 5.0",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "Cancer Antigen (CA 19-9)",
-        "ref": "Up to 37",
-        "unit": "U/mL",
-        "price": ""
-      },
-      {
-        "name": "Cancer Antigen (CA 15.3)",
-        "ref": "Up to 30",
-        "unit": "U/mL",
-        "price": ""
-      },
-      {
-        "name": "Cancer Antigen (CA 125)",
-        "ref": "Up to 35",
-        "unit": "U/mL",
-        "price": ""
+        "price": "",
+        "ref_male": "< 0.2"
       }
     ],
     "المزارع والحساسية (Culture & Sensitivity)": [
@@ -699,10 +669,10 @@
       },
       {
         "name": "Erythrocyte sedimentation rate (ESR)",
-        "ref": "0 - 20",
-        "ref_male": "0 - 15",
+        "ref": "0 – 20",
         "unit": "mm/1st hr",
-        "price": ""
+        "price": "",
+        "ref_male": "0 – 15"
       },
       {
         "name": "Rheumatoid Factor (RF)",
@@ -718,19 +688,19 @@
       },
       {
         "name": "IgG",
-        "ref": "700 - 1600",
+        "ref": "700 – 1600",
         "unit": "mg/dL",
         "price": ""
       },
       {
         "name": "IgA",
-        "ref": "70 - 400",
+        "ref": "70 – 400",
         "unit": "mg/dL",
         "price": ""
       },
       {
         "name": "IgM",
-        "ref": "40 - 230",
+        "ref": "40 – 230",
         "unit": "mg/dL",
         "price": ""
       }
@@ -739,24 +709,6 @@
       {
         "name": "Color",
         "ref": "Yellowish",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Aspect",
-        "ref": "Clear",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Specific Gravity",
-        "ref": "1015 - 1025",
-        "unit": "—",
-        "price": ""
-      },
-      {
-        "name": "Reaction",
-        "ref": "4.5 - 6.5 pH",
         "unit": "—",
         "price": ""
       },
@@ -857,13 +809,13 @@
         "price": ""
       },
       {
-        "name": "Urine Artifacts",
+        "name": "Mucus",
         "ref": "Absent",
         "unit": "—",
         "price": ""
       },
       {
-        "name": "Mucus",
+        "name": "Urine Artifacts",
         "ref": "Absent",
         "unit": "—",
         "price": ""
@@ -877,6 +829,24 @@
       {
         "name": "Bacteria",
         "ref": "Absent",
+        "unit": "—",
+        "price": ""
+      },
+      {
+        "name": "Aspect",
+        "ref": "Clear",
+        "unit": "—",
+        "price": ""
+      },
+      {
+        "name": "Reaction",
+        "ref": "4.5 - 6.5 pH",
+        "unit": "—",
+        "price": ""
+      },
+      {
+        "name": "Specific Gravity",
+        "ref": "1015 - 1025",
         "unit": "—",
         "price": ""
       },
