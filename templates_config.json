@@ -1,5 +1,5 @@
 {
-  "active_template": "كيمياء الدم (Chemistry)",
+  "active_template": "الأورام والهرمونات (Tumors & Hormones)",
   "templates": {
     "صورة الدم الكاملة (CBC)": [
       {
@@ -298,32 +298,26 @@
       },
       {
         "name": "pCO2",
-        "ref": "35 - 45",
+        "ref": "35 - 45.5",
         "unit": "mmHg",
         "price": ""
       },
       {
-        "name": "sO2",
-        "ref": "Equal or more than 95",
-        "unit": "%",
+        "name": "pO2",
+        "ref": "80 - 100",
+        "unit": "mmHg",
         "price": ""
       },
       {
-        "name": "Sodium (Na+)",
-        "ref": "",
+        "name": "cHCO3[p]",
+        "ref": "22 - 28",
         "unit": "mmol/L",
         "price": ""
       },
       {
-        "name": "Ca (Ionized)",
-        "ref": "",
+        "name": "cTCO2[p]",
+        "ref": "23.05 - 29.36",
         "unit": "mmol/L",
-        "price": ""
-      },
-      {
-        "name": "Potassium (K+)",
-        "ref": "",
-        "unit": "",
         "price": ""
       },
       {
@@ -333,51 +327,93 @@
         "price": ""
       },
       {
-        "name": "cHCO3- ABG",
-        "ref": "23 - 26",
-        "unit": "mmol/L",
+        "name": "SO2",
+        "ref": "Equal or more than 95",
+        "unit": "%",
         "price": ""
       },
       {
-        "name": "ctCO2",
-        "ref": "",
-        "unit": "mmol/L",
-        "price": ""
-      },
-      {
-        "name": "Base deficit",
-        "ref": "",
-        "unit": "mmol/L",
-        "price": ""
-      },
-      {
-        "name": "BE (ecf)",
-        "ref": "",
-        "unit": "mmol/L",
-        "price": ""
-      },
-      {
-        "name": "pO2",
-        "ref": "80 - 105",
-        "unit": "mmHg",
-        "price": ""
-      },
-      {
-        "name": "Hemoglobin",
+        "name": "Hb",
         "ref": "",
         "unit": "g/dL",
         "price": ""
       },
       {
-        "name": "GLU",
-        "ref": "",
-        "unit": "mg/dL",
+        "name": "Na",
+        "ref": "135 - 150",
+        "unit": "mmol/L",
         "price": ""
       },
       {
-        "name": "Lac",
+        "name": "K",
+        "ref": "3.5 - 5.5",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "iCa",
+        "ref": "1.1 - 1.35",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "nCa",
+        "ref": "",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "TCa",
+        "ref": "",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "pO2%",
+        "ref": "",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "BE",
+        "ref": "",
+        "unit": "mmol/L",
+        "price": ""
+      },
+      {
+        "name": "A",
+        "ref": "",
+        "unit": "mmHg",
+        "price": ""
+      },
+      {
+        "name": "AaDO2",
+        "ref": "",
+        "unit": "mmHg",
+        "price": ""
+      },
+      {
+        "name": "a/A",
+        "ref": "",
+        "unit": "%",
+        "price": ""
+      },
+      {
+        "name": "pH[TC]",
         "ref": "",
         "unit": "",
+        "price": ""
+      },
+      {
+        "name": "pCO2[TC]",
+        "ref": "",
+        "unit": "mmHg",
+        "price": ""
+      },
+      {
+        "name": "pO2[TC]",
+        "ref": "",
+        "unit": "mmHg",
         "price": ""
       }
     ],
@@ -416,159 +452,6 @@
         "name": "HIV Rapid test",
         "ref": "Negative",
         "unit": "—",
-        "price": ""
-      }
-    ],
-    "الأورام والهرمونات (Tumors & Hormones)": [
-      {
-        "name": "T4 (Free)",
-        "ref": "0.8 - 1.8",
-        "unit": "ng/dL",
-        "price": ""
-      },
-      {
-        "name": "T3 (Free)",
-        "ref": "2.3 - 4.2",
-        "unit": "pg/mL",
-        "price": ""
-      },
-      {
-        "name": "TSH",
-        "ref": "0.4 - 4",
-        "unit": "µIU/mL",
-        "price": ""
-      },
-      {
-        "name": "(CEA)",
-        "ref": "Non-Smoker: < 3.0 / Smoker: < 5.0",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "(CA 19-9)",
-        "ref": "Up to 37",
-        "unit": "U/mL",
-        "price": ""
-      },
-      {
-        "name": "(CA 15.3)",
-        "ref": "Up to 30",
-        "unit": "U/mL",
-        "price": ""
-      },
-      {
-        "name": "(CA 125)",
-        "ref": "Up to 35",
-        "unit": "U/mL",
-        "price": ""
-      },
-      {
-        "name": "PSA-Total",
-        "ref": "Up to 4.0 (varies by age)",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "Free PSA",
-        "ref": "> 25% of Total PSA",
-        "unit": "ng/mL (%)",
-        "price": ""
-      },
-      {
-        "name": "(AFP)",
-        "ref": "Up to 10 (Non-pregnant)",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "Thyroglobulin In Serum",
-        "ref": "1.4 – 78 (or < 55)",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "B2 Microglobulin In Urine",
-        "ref": "< 0.30",
-        "unit": "mg/L",
-        "price": ""
-      },
-      {
-        "name": "Troponin Quantitative (Troponin I)",
-        "ref": "< 0.04",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "FSH in serum",
-        "ref": "Follicular 3.5–12.5, Mid 4.7–21.5, Luteal 1.7–7.7, Postmenop 25.8–134.8",
-        "ref_male": "1.5 - 12.4",
-        "unit": "mIU/mL",
-        "price": ""
-      },
-      {
-        "name": "LH In Serum",
-        "ref": "Follicular 2.4–12.6, Mid 14–95.6, Luteal 1.0–11.4, Postmenop 7.7–58.5",
-        "ref_male": "1.7 - 8.6",
-        "unit": "mIU/mL",
-        "price": ""
-      },
-      {
-        "name": "Estradiol E2 In Serum",
-        "ref": "Follicular 12.5–166, Mid 85.8–498, Luteal 43.8–211, Postmenop < 55",
-        "ref_male": "11 - 44",
-        "unit": "pg/mL",
-        "price": ""
-      },
-      {
-        "name": "Testosterone In Serum",
-        "ref": "8 - 48",
-        "ref_male": "249 - 836",
-        "unit": "ng/dL",
-        "price": ""
-      },
-      {
-        "name": "Free Testosterone In Serum",
-        "ref": "0.1 - 4.2",
-        "ref_male": "5 - 21",
-        "unit": "pg/mL",
-        "price": ""
-      },
-      {
-        "name": "Prolactin In Serum",
-        "ref": "4.8 - 23.3",
-        "ref_male": "4 - 15.2",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "Quantitative B-Hcg",
-        "ref": "Non-pregnant: < 5.0",
-        "unit": "mIU/mL",
-        "price": ""
-      },
-      {
-        "name": "Cortisol-Pm In Serum",
-        "ref": "2.3 - 11.9",
-        "unit": "µg/dL",
-        "price": ""
-      },
-      {
-        "name": "Cortisol-Am In Serum",
-        "ref": "6.2 - 19.4",
-        "unit": "µg/dL",
-        "price": ""
-      },
-      {
-        "name": "Progesterone In Serum",
-        "ref": "Follicular 0.1–0.9, Luteal 1.8–24",
-        "ref_male": "< 0.2",
-        "unit": "ng/mL",
-        "price": ""
-      },
-      {
-        "name": "Procalcitonin",
-        "ref": "< 0.05 (Low risk of sepsis)",
-        "unit": "ng/mL",
         "price": ""
       }
     ],
@@ -743,8 +626,162 @@
         "unit": "—",
         "price": ""
       }
+    ],
+    "الأورام والهرمونات (Tumors & Hormones)": [
+      {
+        "name": "FT3",
+        "ref": "2.3 - 4.2",
+        "unit": "pg/mL",
+        "price": ""
+      },
+      {
+        "name": "FT4",
+        "ref": "0.8 - 1.8",
+        "unit": "ng/dL",
+        "price": ""
+      },
+      {
+        "name": "TSH",
+        "ref": "0.4 - 4",
+        "unit": "µIU/mL",
+        "price": ""
+      },
+      {
+        "name": "CEA",
+        "ref": "Non-Smoker: < 3.0 / Smoker: < 5.0",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "CA 19.9",
+        "ref": "Up to 37",
+        "unit": "U/mL",
+        "price": ""
+      },
+      {
+        "name": "CA 15.3",
+        "ref": "Up to 30",
+        "unit": "U/mL",
+        "price": ""
+      },
+      {
+        "name": "CA 125",
+        "ref": "Up to 35",
+        "unit": "U/mL",
+        "price": ""
+      },
+      {
+        "name": "PSA-Total",
+        "ref": "Up to 4.0 (varies by age)",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "Free PSA",
+        "ref": "> 25% of Total PSA",
+        "unit": "ng/mL (%)",
+        "price": ""
+      },
+      {
+        "name": "AFP",
+        "ref": "Up to 10 (Non-pregnant)",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "Thyroglobulin In Serum",
+        "ref": "1.4 – 78 (or < 55)",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "B2 Microglobulin In Urine",
+        "ref": "< 0.30",
+        "unit": "mg/L",
+        "price": ""
+      },
+      {
+        "name": "Troponin Quantitative (Troponin I)",
+        "ref": "< 0.04",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "FSH in serum",
+        "ref": "Follicular 3.5–12.5, Mid 4.7–21.5, Luteal 1.7–7.7, Postmenop 25.8–134.8",
+        "ref_male": "1.5 - 12.4",
+        "unit": "mIU/mL",
+        "price": ""
+      },
+      {
+        "name": "LH In Serum",
+        "ref": "Follicular 2.4–12.6, Mid 14–95.6, Luteal 1.0–11.4, Postmenop 7.7–58.5",
+        "ref_male": "1.7 - 8.6",
+        "unit": "mIU/mL",
+        "price": ""
+      },
+      {
+        "name": "Estradiol E2 In Serum",
+        "ref": "Follicular 12.5–166, Mid 85.8–498, Luteal 43.8–211, Postmenop < 55",
+        "ref_male": "11 - 44",
+        "unit": "pg/mL",
+        "price": ""
+      },
+      {
+        "name": "Testosterone In Serum",
+        "ref": "8 - 48",
+        "ref_male": "249 - 836",
+        "unit": "ng/dL",
+        "price": ""
+      },
+      {
+        "name": "Free Testosterone In Serum",
+        "ref": "0.1 - 4.2",
+        "ref_male": "5 - 21",
+        "unit": "pg/mL",
+        "price": ""
+      },
+      {
+        "name": "Prolactin In Serum",
+        "ref": "4.8 - 23.3",
+        "ref_male": "4 - 15.2",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "Quantitative B-Hcg",
+        "ref": "Non-pregnant: < 5.0",
+        "unit": "mIU/mL",
+        "price": ""
+      },
+      {
+        "name": "Cortisol-Pm In Serum",
+        "ref": "2.3 - 11.9",
+        "unit": "µg/dL",
+        "price": ""
+      },
+      {
+        "name": "Cortisol-Am In Serum",
+        "ref": "6.2 - 19.4",
+        "unit": "µg/dL",
+        "price": ""
+      },
+      {
+        "name": "Progesterone In Serum",
+        "ref": "Follicular 0.1–0.9, Luteal 1.8–24",
+        "ref_male": "< 0.2",
+        "unit": "ng/mL",
+        "price": ""
+      },
+      {
+        "name": "Procalcitonin",
+        "ref": "< 0.05 (Low risk of sepsis)",
+        "unit": "ng/mL",
+        "price": ""
+      }
     ]
   },
   "defaults_version": 7,
-  "db_path": "\\\\MAIN_LAB\\Users\\Public\\Documents\\مكتبه\\lab_results.db"
+  "db_path": "\\\\MAIN_LAB\\Users\\Public\\Documents\\مكتبه\\lab_results.db",
+  "bg_panel_version": 2
 }

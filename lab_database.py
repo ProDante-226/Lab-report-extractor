@@ -165,6 +165,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_report ON audit_log(report_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_action_report ON audit_log(action, report_id);
+CREATE INDEX IF NOT EXISTS idx_print_log_report ON print_log(report_id);
 """
 
 
@@ -175,6 +178,7 @@ class LabDatabase:
         self.db_path = db_path
         self._conn = None
         self._patient_cache: dict = {}  # ذاكرة مؤقتة لبيانات المرضى المفكوكة (تسريع البحث)
+        self._results_cache: dict = {}  # ذاكرة مؤقتة لحالة «هل للسجل نتائج؟» (تسريع القوائم)
         self._templates_cache = None
         self._templates_cache_at = 0.0
         self.connect()
@@ -219,6 +223,7 @@ class LabDatabase:
         self.close()
         self.db_path = new_path
         self._patient_cache.clear()
+        self._results_cache.clear()
         self._templates_cache = None
         try:
             self.connect()
@@ -231,6 +236,16 @@ class LabDatabase:
             except Exception:
                 pass
             raise
+
+    def quick_check(self, max_errors: int = 1) -> str:
+        """فحص سلامة القاعدة عبر اتصال منفصل (آمن للاستدعاء من خيط خلفي)."""
+        conn = sqlite3.connect(self.db_path, timeout=30)
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            row = conn.execute(f"PRAGMA quick_check({int(max_errors)})").fetchone()
+            return str(row[0]) if row and row[0] is not None else "unknown"
+        finally:
+            conn.close()
 
     @staticmethod
     def _migrate(conn: sqlite3.Connection) -> None:
@@ -338,18 +353,25 @@ class LabDatabase:
 
     def _row_has_results(self, row) -> bool:
         """هل يحتوي السجل على أي قيمة نتيجة محفوظة؟ (سجلات الطلب تكون بلا قيم)."""
+        report_id = int(row["id"])
+        cached = self._results_cache.get(report_id)
+        if cached is not None:
+            return cached
         blob = (row["secure_blob"] or "").strip()
         if blob:
             _patient, tests = self._unpack_secure(blob)
-            return self._tests_have_results(tests)
-        try:
-            found = self.connect().execute(
-                "SELECT 1 FROM report_tests WHERE report_id = ? AND TRIM(value) <> '' LIMIT 1",
-                (int(row["id"]),),
-            ).fetchone()
-            return bool(found)
-        except Exception:
-            return False
+            value = self._tests_have_results(tests)
+        else:
+            try:
+                found = self.connect().execute(
+                    "SELECT 1 FROM report_tests WHERE report_id = ? AND TRIM(value) <> '' LIMIT 1",
+                    (report_id,),
+                ).fetchone()
+                value = bool(found)
+            except Exception:
+                return False
+        self._results_cache[report_id] = value
+        return value
 
     @staticmethod
     def _tests_have_results(tests) -> bool:
@@ -428,6 +450,7 @@ class LabDatabase:
             finally:
                 self._conn = None
                 self._patient_cache.clear()
+                self._results_cache.clear()
 
     # ------------------------------------------------------------------
     # الحفظ
@@ -456,19 +479,12 @@ class LabDatabase:
             )
             report_id = int(cur.lastrowid)
         self._patient_cache[report_id] = data
+        self._results_cache[report_id] = self._tests_have_results(tests)
         self._templates_cache = None
         return report_id
 
-    def update_report(self, report_id: int, patient: dict, rows, template: str = None,
-                      username: str = "") -> bool:
-        """تعديل سجل موجود مع الحفاظ على رقمه وتاريخه ورقم فاتورته وبيانات منشئه الأصلي."""
-        conn = self.connect()
-        row = conn.execute(
-            "SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (int(report_id),)
-        ).fetchone()
-        if row is None:
-            raise ValueError("السجل المطلوب غير موجود أو محذوف.")
-
+    def _prepare_update(self, row, patient: dict, rows, template):
+        """بيانات التعديل الجاهزة دون كتابة (تُستخدم للحفظ الفردي والمجمّع)."""
         if (row["secure_blob"] or "").strip():
             old_patient, _old_tests = self._unpack_secure(row["secure_blob"])
         else:
@@ -492,16 +508,35 @@ class LabDatabase:
             )
 
         target_template = str(template if template is not None else row["template"] or "")
+        return data, tests, target_template
+
+    def _write_update(self, conn: sqlite3.Connection, report_id: int, data: dict,
+                      tests, template: str) -> None:
+        """كتابة سجل واحد داخل معاملة قائمة."""
         blob = self._pack_secure(data, tests)
+        conn.execute(
+            "UPDATE reports SET template = ?, secure_blob = ?, tests_count = ? WHERE id = ?",
+            (template, blob, len(tests), int(report_id)),
+        )
+        # تنظيف صفوف الصيغة القديمة إن كانت موجودة
+        conn.execute("DELETE FROM report_tests WHERE report_id = ?", (int(report_id),))
+
+    def update_report(self, report_id: int, patient: dict, rows, template: str = None,
+                      username: str = "") -> bool:
+        """تعديل سجل موجود مع الحفاظ على رقمه وتاريخه ورقم فاتورته وبيانات منشئه الأصلي."""
+        conn = self.connect()
+        row = conn.execute(
+            "SELECT * FROM reports WHERE id = ? AND deleted_at = ''", (int(report_id),)
+        ).fetchone()
+        if row is None:
+            raise ValueError("السجل المطلوب غير موجود أو محذوف.")
+
+        data, tests, target_template = self._prepare_update(row, patient, rows, template)
         with conn:
-            conn.execute(
-                "UPDATE reports SET template = ?, secure_blob = ?, tests_count = ? WHERE id = ?",
-                (target_template, blob, len(tests), int(report_id)),
-            )
-            # تنظيف صفوف الصيغة القديمة إن كانت موجودة
-            conn.execute("DELETE FROM report_tests WHERE report_id = ?", (int(report_id),))
+            self._write_update(conn, report_id, data, tests, target_template)
 
         self._patient_cache[int(report_id)] = data
+        self._results_cache[int(report_id)] = self._tests_have_results(tests)
         self._templates_cache = None
         actor = str(username or data.get("operator_name") or "").strip()
         self.log_audit(
@@ -509,6 +544,73 @@ class LabDatabase:
             f"تعديل نتيجة المريض: {data.get('patient_name') or data.get('patient_no') or '-'}",
         )
         return True
+
+    def auto_register_reports(self, plans, username: str = ""):
+        """حفظ نتائج التسجيل التلقائي في معاملة واحدة مع سجل تدقيق واحد لكل سجل.
+
+        plans: قائمة عناصر فيها report_id / patient / rows / template / file / match_display.
+        يرجع (saved, errors, updated_ids) حيث errors = [(اسم الملف، الرسالة)، ...]."""
+        conn = self.connect()
+        saved, errors, updated = 0, [], []
+        created_at = datetime.now().strftime(DATETIME_FMT)
+        with conn:
+            for plan in plans or []:
+                report_id = int(plan.get("report_id") or 0)
+                filename = str(plan.get("file") or "")
+                try:
+                    row = conn.execute(
+                        "SELECT * FROM reports WHERE id = ? AND deleted_at = ''",
+                        (report_id,),
+                    ).fetchone()
+                    if row is None:
+                        raise ValueError("السجل غير موجود أو محذوف.")
+                    data, tests, template = self._prepare_update(
+                        row, plan.get("patient") or {}, plan.get("rows") or [],
+                        plan.get("template"),
+                    )
+                    conn.execute("SAVEPOINT auto_register_plan")
+                    try:
+                        self._write_update(conn, report_id, data, tests, template)
+                        details = (
+                            f"تسجيل تلقائي من الملف: {filename or '-'} — "
+                            f"{plan.get('match_display') or '-'}"
+                        )
+                        conn.execute(
+                            "INSERT INTO audit_log (action, report_id, username, details, created_at) "
+                            "VALUES (?, ?, ?, ?, ?)",
+                            ("auto_register", report_id, str(username or "").strip(),
+                             _protect_text(details), created_at),
+                        )
+                        conn.execute("RELEASE SAVEPOINT auto_register_plan")
+                    except Exception:
+                        conn.execute("ROLLBACK TO SAVEPOINT auto_register_plan")
+                        conn.execute("RELEASE SAVEPOINT auto_register_plan")
+                        raise
+                    updated.append((report_id, data, tests))
+                    saved += 1
+                except Exception as exc:
+                    errors.append((filename, str(exc)))
+        for report_id, data, tests in updated:
+            self._patient_cache[report_id] = data
+            self._results_cache[report_id] = self._tests_have_results(tests)
+        if updated:
+            self._templates_cache = None
+        return saved, errors, [report_id for report_id, _data, _tests in updated]
+
+    def invalidate_report_caches(self, report_ids=None) -> None:
+        """إبطال ذاكرة السجلات بعد كتابة تمت من اتصال آخر (مثل التسجيل التلقائي)."""
+        if report_ids is None:
+            self._patient_cache.clear()
+            self._results_cache.clear()
+        else:
+            for report_id in report_ids:
+                try:
+                    rid = int(report_id)
+                except Exception:
+                    continue
+                self._patient_cache.pop(rid, None)
+                self._results_cache.pop(rid, None)
+        self._templates_cache = None
 
     # ------------------------------------------------------------------
     # البحث والقراءة
@@ -755,6 +857,29 @@ class LabDatabase:
                 "SELECT DISTINCT report_id FROM print_log WHERE report_id > 0"
             ).fetchall()
             return {int(row[0]) for row in rows if row[0]}
+        except Exception:
+            return set()
+
+    def saved_report_ids(self) -> set:
+        """أرقام النتائج «المسجلة» (بدون تغيير مخطط القاعدة).
+
+        تُستنتج الحالة من آخر إجراء مسجّل لكل سجل في سجل التدقيق:
+        - «auto_register» أو «register» (حفظ بـF10) = مسجلة (أحمر فاتح).
+        - أي حفظ/تعديل يدوي بزر الحفظ («report_edit») يجعلها «غير مطبوعة» (بني).
+        الطباعة لها الأولوية دائمًا وتظهر «مطبوع» من جدول الطباعة.
+        """
+        try:
+            rows = self.connect().execute(
+                "SELECT a.report_id, a.action FROM audit_log a "
+                "JOIN (SELECT report_id, MAX(id) AS max_id FROM audit_log "
+                "      WHERE report_id > 0 "
+                "      AND action IN ('auto_register', 'register', 'report_edit') "
+                "      GROUP BY report_id) last ON a.id = last.max_id"
+            ).fetchall()
+            return {
+                int(row[0]) for row in rows
+                if row[0] and (row[1] or "") in ("auto_register", "register")
+            }
         except Exception:
             return set()
 
@@ -1044,6 +1169,7 @@ class LabDatabase:
                  _protect_text(f"حذف سجل المريض: {patient.get('patient_name') or '-'}"), now),
             )
         self._patient_cache.pop(int(report_id), None)
+        self._results_cache.pop(int(report_id), None)
         self._templates_cache = None
         return True
 
@@ -1059,7 +1185,7 @@ class LabDatabase:
         src = self.connect()
         target_dir = backup_dir or self._backup_dir()
         os.makedirs(target_dir, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         target = os.path.join(target_dir, f"lab_results-{stamp}.db")
         dst = sqlite3.connect(target)
         try:
@@ -1091,31 +1217,45 @@ class LabDatabase:
             return ""
         return self.create_backup(target_dir, keep)
 
-    def auto_backup_standalone(self, keep: int = 20, backup_dir: str = "") -> str:
-        """نسخة احتياطية يومية عبر اتصال قراءة مستقل (يمكن تشغيلها في خيط خلفي).
+    def auto_backup_standalone(self, keep: int = 20, backup_dir: str = "",
+                               min_interval_minutes: int = 0) -> str:
+        """نسخة احتياطية عبر اتصال قراءة مستقل (يمكن تشغيلها في خيط خلفي).
 
         لا تستخدم اتصال الواجهة الحالي، لذا لا تُجمّد البرنامج أثناء نسخ قاعدة على الشبكة.
+        min_interval_minutes: لا تُنشئ نسخة إذا كانت أحدث نسخة أحدث من هذه المدة
+        (0 = أنشئ نسخة في كل نداء، وهو المستخدم في النسخ الساعي من البرنامج).
         """
         target_dir = backup_dir or self._backup_dir()
-        today = datetime.now().strftime("%Y%m%d")
-        try:
-            if glob.glob(os.path.join(target_dir, f"lab_results-{today}-*.db")):
-                return ""
-        except Exception:
-            pass
+        if min_interval_minutes and min_interval_minutes > 0:
+            try:
+                existing = glob.glob(os.path.join(target_dir, "lab_results-*.db"))
+                if existing:
+                    newest = max(existing, key=os.path.getmtime)
+                    age_minutes = (time.time() - os.path.getmtime(newest)) / 60.0
+                    if age_minutes < float(min_interval_minutes):
+                        return ""
+            except Exception:
+                pass
         os.makedirs(target_dir, exist_ok=True)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         target = os.path.join(target_dir, f"lab_results-{stamp}.db")
+        # نكتب إلى ملف مؤقت ثم نتحقق من سلامته ونعيد تسميته،
+        # حتى لا يُترك ملف نسخة ناقص إذا توقف البرنامج في منتصف النسخ.
+        partial = target + ".tmp"
         src = sqlite3.connect(self.db_path, timeout=30)
         try:
-            dst = sqlite3.connect(target)
+            dst = sqlite3.connect(partial)
             try:
                 src.backup(dst)
+                check = dst.execute("PRAGMA quick_check").fetchone()
+                if not check or str(check[0]).lower() != "ok":
+                    raise RuntimeError(f"فشل فحص سلامة النسخة الاحتياطية: {check}")
             finally:
                 dst.close()
+            os.replace(partial, target)
         except Exception:
             try:
-                os.remove(target)
+                os.remove(partial)
             except OSError:
                 pass
             raise

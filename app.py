@@ -1,12 +1,15 @@
 import base64
 import json
+import logging
 import os
+import queue
 import re
 import shutil
 import sys
 import tempfile
 import threading
 from datetime import datetime
+from logging.handlers import RotatingFileHandler
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 
@@ -45,6 +48,7 @@ from lab_ocr import (
     build_candidate_names,
     extract_value,
     fix_decimal,
+    read_text_file,
     run_ocr_for_tests,
     suspicious_note,
 )
@@ -59,6 +63,7 @@ from lab_values import (
     normalize_digits,
     normalize_ref,
     split_ref,
+    truncate_decimals,
     to_number,
 )
 from tests_library import NEW_TEMPLATE_NAMES, TEST_LIBRARY, template_items
@@ -69,14 +74,17 @@ from tests_library import NEW_TEMPLATE_NAMES, TEST_LIBRARY, template_items
 # ============================================================
 RESULTS_PRINTED_BG = "#6E4378"       # خلفية صف النتائج المطبوعة
 RESULTS_PRINTED_FG = "#EAF4FF"       # لون نص صف النتائج المطبوعة
-RESULTS_ENTERED_BG = "#464955"       # خلفية صف النتائج المسجلة غير المطبوعة
-RESULTS_ENTERED_FG = "#FFF3E6"       # لون نص صف النتائج غير المطبوعة
+RESULTS_ENTERED_BG = "#464955"       # خلفية صف النتائج المسجلة بلا مراجعة
+RESULTS_ENTERED_FG = "#FFF3E6"       # لون نص صف النتائج بلا مراجعة
+RESULTS_SAVED_BG = "#C56E6E"         # خلفية صف النتائج المسجلة تلقائيًا (أحمر فاتح)
+RESULTS_SAVED_FG = "#693939"         # لون نص صف النتائج المسجلة تلقائيًا
 RESULTS_ORDER_BG = "#2B2B2B"         # خلفية طلب بلا نتائج
 RESULTS_ORDER_FG = "#E6E6E6"         # لون نص طلب بلا نتائج
 RESULTS_SEPARATOR_BG = "#24272C"     # خلفية الخط الفاصل بين المرضى
 RESULTS_SEPARATOR_FG = "#59616C"     # لون شرطات الخط الفاصل
-RESULTS_ENTERED_LEGEND = "#B98256"   # لون مفتاح «غير مطبوع» أسفل الجدول
-RESULTS_PRINTED_LEGEND = "#4C9BE0"   # لون مفتاح «مطبوع» أسفل الجدول
+RESULTS_ENTERED_LEGEND = "#464955"   # لون مفتاح «غير مطبوع» أسفل الجدول
+RESULTS_SAVED_LEGEND = "#C56E6E"     # لون مفتاح «مسجلة» أسفل الجدول
+RESULTS_PRINTED_LEGEND = "#6E4378"   # لون مفتاح «مطبوع» أسفل الجدول
 
 
 # ============================================================
@@ -136,12 +144,106 @@ DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
 APP_NAME = "LabSync"
-APP_VERSION = "1.22"
+APP_VERSION = "1.24"
+
+# ============================================================
+# سجل الأخطاء إلى ملف (مهم في نسخة exe بدون نافذة أوامر)
+# ============================================================
+LOGGER = logging.getLogger("labsync")
+
+
+def _setup_file_logging() -> logging.Logger:
+    """تهيئة سجل دوّار داخل مجلد logs بجانب البرنامج. يتجاهل الفشل بهدوء."""
+    if LOGGER.handlers:
+        return LOGGER
+    LOGGER.setLevel(logging.INFO)
+    LOGGER.propagate = False
+    try:
+        log_dir = os.path.join(BASE_DIR, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        handler = RotatingFileHandler(
+            os.path.join(log_dir, "labsync.log"),
+            maxBytes=2 * 1024 * 1024,
+            backupCount=5,
+            encoding="utf-8",
+        )
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+        )
+        LOGGER.addHandler(handler)
+    except Exception:
+        pass
+    return LOGGER
+
+
+def _log_uncaught_exception(exc_type, exc, tb):
+    """تسجيل أي خطأ غير ملتقط بدل اختفائه في نسخة windowed."""
+    try:
+        LOGGER.error("Uncaught exception", exc_info=(exc_type, exc, tb))
+    except Exception:
+        pass
+
+
+def _log_thread_exception(args):
+    try:
+        LOGGER.error(
+            "Unhandled thread exception (%s)",
+            getattr(getattr(args, "thread", None), "name", "?"),
+            exc_info=(args.exc_type, args.exc_value, args.exc_traceback),
+        )
+    except Exception:
+        pass
+
+
+_setup_file_logging()
+sys.excepthook = _log_uncaught_exception
+try:
+    threading.excepthook = _log_thread_exception
+except Exception:
+    pass
 
 # واجهة البرنامج: ويندوز (Tk) يشكّل العربية ويضبط اتجاهها تلقائيًا، لذلك الافتراضي False.
 # إذا ظهرت الحروف العربية منفصلة أو معكوسة في الواجهة غيّرها إلى True.
 GUI_RESHAPE = False
 UI_FONT = "Tahoma"  # خط يدعم العربية جيدًا في ويندوز
+
+# امتدادات الصور (ملفات PDF/TXT تُقرأ بالاستخراج النصي بدل عرضها كصورة)
+IMAGE_FILE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+
+# أرقام المريض / المعمل داخل ملفات أجهزة المختبر النصية (التسجيل التلقائي)
+# الملاحظة: نفصل التسمية عن القيمة بمسافات/علامات في نفس السطر فقط، حتى لا تُقرأ
+# تسمية السطر التالي (مثل Patient ID الفارغ ثم Name) كرقم.
+AUTO_PATIENT_NO_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:pat(?:ient)?[ \t]*(?:no|number|id)|pt[ \t]*(?:no|id)|mrn|"
+    r"reg(?:istration)?[ \t]*(?:no|id)|"
+    r"رقم[ \t]*المريض|كود[ \t]*المريض)"
+    r"[ \t]*[.:=#\-]*[ \t]*([A-Za-z0-9][A-Za-z0-9._/\-]*)",
+    re.IGNORECASE,
+)
+
+# رقم المعمل/العينة (Sample Test No / Lab No) ويُستخدم للمطابقة عندما يكون رقم المريض فارغًا
+AUTO_LAB_NO_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:sample[ \t]*(?:test[ \t]*)?(?:no|number|id)|test[ \t]*(?:no|number|id)|"
+    r"lab[ \t]*(?:no|number|id)|accession[ \t]*(?:no|number|id)?|barcode|file[ \t]*(?:no|id)|"
+    r"رقم[ \t]*(?:العينة|المعمل|التحليل|الاختبار|الملف))"
+    r"[ \t]*[.:=#\-]*[ \t]*([A-Za-z0-9][A-Za-z0-9._/\-]*)",
+    re.IGNORECASE,
+)
+
+# رقم «الحالة» في ملفات أجهزة CBC رقمي فقط؛ في ملفات أجهزة الغازات تحمل «الحالة»
+# اسم الحالة (اسم/رقم ملف) لذلك لا تُعتبر رقم معمل إلا إذا كانت قيمة رقمية.
+# وكذلك "Case:" في ملفات أجهزة VIDAS.
+AUTO_CASE_NO_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:الحالة|case)[ \t]*(?:no|number|id)?[ \t]*[.:=#\-]*[ \t]*"
+    r"(\d[\d._/\-]*)",
+    re.IGNORECASE,
+)
+
+# تكبير/تصغير الواجهة: يُحفظ محليًا لكل جهاز حتى لا تتأثر إعدادات القوالب المشتركة
+UI_ZOOM_DEFAULT = 1.0
+UI_ZOOM_MIN = 0.6
+UI_ZOOM_MAX = 1.5
+UI_ZOOM_STEP = 0.1
 
 def resolve_db_path(config_data: dict = None) -> str:
     """مسار قاعدة البيانات من الإعدادات (يمكن أن يكون على شبكة/مجلد مشترك)، أو الافتراضي بجانب البرنامج."""
@@ -162,8 +264,15 @@ OFFLINE_DB_FILE = os.path.join(BASE_DIR, "lab_results_offline.db")
 # مهلة فحص مجلد قاعدة البيانات (ثوانٍ) حتى لا يتجمد البرنامج إذا انقطعت الشبكة
 DB_FOLDER_CHECK_TIMEOUT = 4.0
 
-# فحص النسخة الاحتياطية اليومية كل 30 دقيقة أثناء عمل البرنامج
-DAILY_BACKUP_INTERVAL_MS = 30 * 60 * 1000
+# النسخ الاحتياطي: نسخة كل ساعة، ويبدأ العدّ من لحظة تشغيل البرنامج (لا من منتصف الليل)
+HOURLY_BACKUP_INTERVAL_MS = 60 * 60 * 1000
+# الاحتفاظ بآخر 72 نسخة ساعية (3 أيام) لكل ملف؛ يمكن زيادتها أو تقليلها بحسب حجم القاعدة
+BACKUP_KEEP = 72
+
+# البحث التلقائي الدوري في مجلد نتائج الأجهزة: كل 5 دقائق
+AUTO_SCAN_INTERVAL_MS = 5 * 60 * 1000
+# أول فحص بعد الإقلاع (ثم يتكرر كل 5 دقائق)، ويُعاد جدولته بعد تسجيل دخول المدير
+AUTO_SCAN_FIRST_MS = 60 * 1000
 
 
 def _is_remote_path(path: str) -> bool:
@@ -531,21 +640,28 @@ DEFAULT_CONFIG = {
 
         ],
         "غازات الدم (ABG)": [
+            # أسماء ورموز جهاز غازات الدم ST-200SC BG ANALYZER كما تظهر في ملفه النصي
             {"name": "pH", "ref": "7.35 - 7.45", "unit": ""},
-            {"name": "pCO2", "ref": "35.0 - 45.0", "unit": "mmHg"},
-            {"name": "sO2", "ref": "Equal or more than 95", "unit": "%"},
-            {"name": "Sodium (Na+)", "ref": "", "unit": "mmol/L"},
-            {"name": "Ca (Ionized)", "ref": "", "unit": "mmol/L"},
-            {"name": "Potassium (K+)", "ref": "", "unit": ""},
+            {"name": "pCO2", "ref": "35.00 - 45.50", "unit": "mmHg"},
+            {"name": "pO2", "ref": "80.00 - 100.0", "unit": "mmHg"},
+            {"name": "cHCO3[p]", "ref": "22.00 - 28.00", "unit": "mmol/L"},
+            {"name": "cTCO2[p]", "ref": "23.05 - 29.36", "unit": "mmol/L"},
             {"name": "Hct", "ref": "", "unit": "%"},
-            {"name": "cHCO3- ABG", "ref": "23.0 - 26.0", "unit": "mmol/L"},
-            {"name": "ctCO2", "ref": "", "unit": "mmol/L"},
-            {"name": "Base deficit", "ref": "", "unit": "mmol/L"},
-            {"name": "BE (ecf)", "ref": "", "unit": "mmol/L"},
-            {"name": "pO2", "ref": "80.0 - 105.0", "unit": "mmHg"},
-            {"name": "Hemoglobin", "ref": "", "unit": "g/dL"},
-            {"name": "GLU", "ref": "", "unit": "mg/dL"},
-            {"name": "Lac", "ref": "", "unit": ""},
+            {"name": "SO2", "ref": "Equal or more than 95", "unit": "%"},
+            {"name": "Hb", "ref": "", "unit": "g/dL"},
+            {"name": "Na", "ref": "135.0 - 150.0", "unit": "mmol/L"},
+            {"name": "K", "ref": "3.50 - 5.50", "unit": "mmol/L"},
+            {"name": "iCa", "ref": "1.10 - 1.35", "unit": "mmol/L"},
+            {"name": "nCa", "ref": "", "unit": "mmol/L"},
+            {"name": "TCa", "ref": "", "unit": "mmol/L"},
+            {"name": "pO2%", "ref": "", "unit": "%"},
+            {"name": "BE", "ref": "", "unit": "mmol/L"},
+            {"name": "A", "ref": "", "unit": "mmHg"},
+            {"name": "AaDO2", "ref": "", "unit": "mmHg"},
+            {"name": "a/A", "ref": "", "unit": "%"},
+            {"name": "pH[TC]", "ref": "", "unit": ""},
+            {"name": "pCO2[TC]", "ref": "", "unit": "mmHg"},
+            {"name": "pO2[TC]", "ref": "", "unit": "mmHg"},
         ],
         "السيولة (Coagulation)": [
             {"name": "Control", "ref": "", "unit": "Sec"},
@@ -567,6 +683,9 @@ for _new_template_name in NEW_TEMPLATE_NAMES:
 
 
 CBC_TEMPLATE_NAME = "صورة الدم الكاملة (CBC)"
+BG_TEMPLATE_NAME = "غازات الدم (ABG)"
+# إصدار لوحة غازات الدم: عند تغييره يُحدَّث قالب غازات الدم المحفوظ مرة واحدة ليطابق ملف الجهاز
+BG_PANEL_VERSION = 2
 
 # تحاليل شاشة جهاز العدّ الدموي (الاسم والوحدة كما تظهر على الجهاز؛ الرفرنس رينج فارغ ليُكمَّل يدويًا)
 # كل عنصر: (اسم التحليل الذي يُدرج بعده، بيانات التحليل). المرتكز None = في نهاية القائمة
@@ -600,9 +719,20 @@ def load_saved_config() -> dict:
     if data is None:
         data = json.loads(json.dumps(DEFAULT_CONFIG))
         data["defaults_version"] = DEFAULTS_VERSION
+        data["bg_panel_version"] = BG_PANEL_VERSION
         return data
 
     changed = False
+
+    # قالب غازات الدم: نحدّثه مرة واحدة ليطابق رموز ومدى جهاز ST-200SC BG ANALYZER
+    # (ملف aeak.txt) مع الحفاظ على باقي القوالب وتعديلاتها.
+    if data.get("bg_panel_version") != BG_PANEL_VERSION:
+        if BG_TEMPLATE_NAME in data["templates"]:
+            data["templates"][BG_TEMPLATE_NAME] = json.loads(
+                json.dumps(DEFAULT_CONFIG["templates"][BG_TEMPLATE_NAME])
+            )
+        data["bg_panel_version"] = BG_PANEL_VERSION
+        changed = True
 
     # إضافة القوالب الافتراضية الجديدة مرة واحدة فقط (مثل ABG)
     if data.get("defaults_version") != DEFAULTS_VERSION:
@@ -773,6 +903,97 @@ def clear_login_session():
         os.remove(login_session_file())
     except OSError:
         pass
+
+
+# ------------------------------------------------------------------
+# تكبير/تصغير الواجهة (Zoom): إعداد محلي منفصل عن قوالب المشاركة
+# ------------------------------------------------------------------
+def ui_zoom_file() -> str:
+    return os.path.join(BASE_DIR, "ui_zoom.json")
+
+
+def _clamp_ui_zoom(value) -> float:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return UI_ZOOM_DEFAULT
+    value = max(UI_ZOOM_MIN, min(UI_ZOOM_MAX, value))
+    return round(value, 2)
+
+
+def load_ui_zoom() -> float:
+    """قراءة نسبة التكبير المحفوظة لهذا الجهاز (الافتراضي 100%)."""
+    try:
+        with open(ui_zoom_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return _clamp_ui_zoom(data.get("scale", UI_ZOOM_DEFAULT))
+        return _clamp_ui_zoom(data)
+    except Exception:
+        return UI_ZOOM_DEFAULT
+
+
+def save_ui_zoom(value: float) -> bool:
+    """حفظ نسبة التكبير محليًا (كتابة ذرّية). يرجع False إذا تعذر الحفظ."""
+    try:
+        path = ui_zoom_file()
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump({"scale": _clamp_ui_zoom(value)}, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        return True
+    except Exception:
+        return False
+
+
+# ------------------------------------------------------------------
+# مجلد التسجيل التلقائي المحفوظ لهذا الجهاز (للبحث الدوري كل 5 دقائق)
+# ------------------------------------------------------------------
+def auto_register_folder_file() -> str:
+    return os.path.join(BASE_DIR, "auto_register_folder.json")
+
+
+def load_auto_register_folder() -> str:
+    """قراءة مجلد نتائج الأجهزة المحفوظ (فارغ إذا لم يُحدَّد بعد)."""
+    try:
+        with open(auto_register_folder_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return str(data.get("folder") or "").strip()
+        return str(data or "").strip()
+    except Exception:
+        return ""
+
+
+def save_auto_register_folder(folder: str) -> bool:
+    """حفظ مسار مجلد التسجيل التلقائي محليًا (كتابة ذرّية)."""
+    try:
+        path = auto_register_folder_file()
+        tmp_path = path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump({"folder": str(folder or "").strip()}, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+        return True
+    except Exception:
+        return False
+
+
+def clear_auto_register_folder() -> None:
+    """حذف مسار التسجيل التلقائي المحفوظ (عند إغلاق البرنامج)."""
+    try:
+        path = auto_register_folder_file()
+        if os.path.exists(path):
+            os.remove(path)
+        tmp_path = path + ".tmp"
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    except Exception:
+        pass
+
 
 
 
@@ -1048,6 +1269,10 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
         field(X(0.52), X(0.715), X(0.73), y0, "Lab No.", g("lab_no"), right_w)
         field(X(0.52), X(0.715), X(0.73), y0 - rs, "National ID", g("national_id"), right_w)
         field(X(0.52), X(0.715), X(0.73), y0 - 2 * rs, "Referring Doctor", g("doctor"), right_w)
+        # تاريخ ووقت حفظ النتيجة: تحت الطبيب المحوِّل وفي مواجهة Location،
+        # داخل نفس المساحة الفارغة حتى لا يتحرك أي جزء من الترويسة.
+        field(X(0.52), X(0.715), X(0.73), y0 - 3 * rs, "Save Date",
+              display_datetime(g("created_at")), right_w)
 
         c.setStrokeColor(line_col)
         c.line(margin_x, top_y - 53 * mm, margin_x + usable_w, top_y - 53 * mm)
@@ -1888,6 +2113,7 @@ ORDER_OPTIONS = {
 DEFAULT_ORDER_LABEL = "الأحدث أولًا"
 TEMPLATE_FILTER_ALL = "كل القوالب"
 RESULTS_STATUS_ALL = "الكل"
+RESULTS_STATUS_SAVED = "المسجلة"
 RESULTS_STATUS_PRINTED = "المطبوعة"
 RESULTS_STATUS_UNPRINTED = "غير المطبوعة"
 RESULTS_STATUS_UNREGISTERED = "غير المسجلة"
@@ -2059,6 +2285,8 @@ class AuditLogWindow(ctk.CTkToplevel):
         "user_create": "إنشاء حساب",
         "user_update": "تعديل حساب",
         "report_edit": "تعديل نتيجة",
+        "register": "تسجيل نتيجة (F10)",
+        "auto_register": "تسجيل تلقائي",
     }
 
     def __init__(self, parent, db):
@@ -2786,6 +3014,55 @@ class PatientHistoryWindow(ctk.CTkToplevel):
         except Exception:
             return str(value or "")
 
+    def _current_entry_values(self, template: str):
+        """قيم النتائج المكتوبة الآن في صفحة تسجيل النتائج لنفس المريض والقالب.
+
+        تُعرض كعمود إضافي «الحالية (غير محفوظة)» بجانب السجلات المحفوظة لتسهيل المقارنة
+        قبل الحفظ. ترجع (القيم، المراجع، ترتيب الأسماء) أو None إذا لا يوجد ما يُعرض.
+        """
+        app = self._main_app()
+        try:
+            current_no = normalize_digits(str(app.patient_no_entry.get() or "").strip()).casefold()
+            target_no = normalize_digits(str(self.patient_no or "").strip()).casefold()
+        except Exception:
+            return None
+        if not current_no or current_no != target_no:
+            return None
+        try:
+            current_tpl = canon(getattr(app, "current_template_name", "") or "")
+        except Exception:
+            current_tpl = ""
+        if current_tpl != canon(template):
+            return None
+
+        values, refs, order = {}, {}, []
+        for item in list(getattr(app, "test_items", []) or []):
+            try:
+                name = str(item["name_entry"].get() or "").strip()
+                value = str(item["result_entry"].get() or "").strip()
+            except Exception:
+                continue
+            if not name:
+                continue
+            if name not in order:
+                order.append(name)
+            try:
+                ref = str(item["ref_entry"].get() or "").strip()
+            except Exception:
+                ref = ""
+            if ref and name not in refs:
+                refs[name] = ref
+            if value:
+                try:
+                    value = limit_decimals(format_value(value, name, keep=True))
+                except Exception:
+                    pass
+            if value and not is_zero_value(value):
+                values[name] = value
+        if not values:
+            return None
+        return values, refs, order
+
     def _show_selected_rows(self):
         """مقارنة زمنية لكل قالب على حدة: التحاليل صفوف، والتواريخ أعمدة في الأعلى (الأحدث أولًا)."""
         try:
@@ -2880,6 +3157,18 @@ class PatientHistoryWindow(ctk.CTkToplevel):
             if label_counts.get(label, 0) > 1 else label
             for r, label in zip(group, base_labels)
         ]
+
+        # إضافة عمود «الحالية (غير محفوظة)» إن كانت هناك نتائج مكتوبة الآن لنفس المريض والقالب
+        current = self._current_entry_values(template)
+        if current:
+            cur_values, cur_refs, cur_order = current
+            for name in cur_order:
+                if name not in names:
+                    names.append(name)
+            for name, ref in cur_refs.items():
+                ref_by_name.setdefault(name, ref)
+            value_maps.insert(0, cur_values)
+            date_labels.insert(0, T("الحالية (غير محفوظة)"))
 
         self._draw_compare_table(names, value_maps, date_labels, ref_by_name)
 
@@ -3246,12 +3535,20 @@ class ResultsLogPage(ctk.CTkFrame):
         date_row.pack(fill="x", pady=(2, 4))
         ctk.CTkLabel(date_row, text=T("من تاريخ:"), font=F(12, True)).pack(side="left", padx=(10, 4))
         self.date_from_var = tk.StringVar()
-        ctk.CTkEntry(date_row, textvariable=self.date_from_var, width=130, font=F(12),
-                     placeholder_text="DD/MM/YYYY").pack(side="left", padx=4)
+        self.date_from_entry = ctk.CTkEntry(
+            date_row, textvariable=self.date_from_var, width=130, font=F(12),
+            placeholder_text="DD/MM/YYYY",
+        )
+        self.date_from_entry.pack(side="left", padx=4)
+        self.date_from_entry.bind("<Return>", lambda _e: self.refresh())
         ctk.CTkLabel(date_row, text=T("إلى تاريخ:"), font=F(12, True)).pack(side="left", padx=(12, 4))
         self.date_to_var = tk.StringVar()
-        ctk.CTkEntry(date_row, textvariable=self.date_to_var, width=130, font=F(12),
-                     placeholder_text="DD/MM/YYYY").pack(side="left", padx=4)
+        self.date_to_entry = ctk.CTkEntry(
+            date_row, textvariable=self.date_to_var, width=130, font=F(12),
+            placeholder_text="DD/MM/YYYY",
+        )
+        self.date_to_entry.pack(side="left", padx=4)
+        self.date_to_entry.bind("<Return>", lambda _e: self.refresh())
         ctk.CTkButton(date_row, text=T("الكل"), width=64, font=F(12), fg_color="#5A6268",
                       hover_color="#43494F", command=self._set_all_dates).pack(side="left", padx=(12, 4))
         ctk.CTkButton(date_row, text=T("هذا الشهر"), width=90, font=F(12, True), fg_color="#8B2635",
@@ -3282,7 +3579,7 @@ class ResultsLogPage(ctk.CTkFrame):
         self.status_var = tk.StringVar(value=RESULTS_STATUS_ALL)
         ctk.CTkComboBox(
             filter_row,
-            values=[RESULTS_STATUS_ALL, RESULTS_STATUS_PRINTED,
+            values=[RESULTS_STATUS_ALL, RESULTS_STATUS_SAVED, RESULTS_STATUS_PRINTED,
                     RESULTS_STATUS_UNPRINTED, RESULTS_STATUS_UNREGISTERED],
             variable=self.status_var, width=160, font=F(12), dropdown_font=F(12),
             command=lambda _v: self.refresh(),
@@ -3385,8 +3682,10 @@ class ResultsLogPage(ctk.CTkFrame):
             self.tree.heading(col, text=headers[col], anchor="center")
             self.tree.column(col, width=widths[col], anchor="w" if col == "name" else "center")
 
-        # ألوان حالة السجل: بني = بيانات مسجلة، أزرق = تمت طباعتها، بلا لون = طلب بلا نتائج
+        # ألوان حالة السجل: بني = محفوظة بزر الحفظ (غير مطبوعة)، أحمر فاتح = مسجلة
+        # (تلقائيًا أو بمفتاح F10)، بنفسجي = مطبوعة، بلا لون = طلب بلا نتائج
         self.tree.tag_configure("entered", background=RESULTS_ENTERED_BG, foreground=RESULTS_ENTERED_FG)
+        self.tree.tag_configure("saved", background=RESULTS_SAVED_BG, foreground=RESULTS_SAVED_FG)
         self.tree.tag_configure("printed", background=RESULTS_PRINTED_BG, foreground=RESULTS_PRINTED_FG)
         self.tree.tag_configure("order", background=RESULTS_ORDER_BG, foreground=RESULTS_ORDER_FG)
         self.tree.tag_configure("separator", background=RESULTS_SEPARATOR_BG, foreground=RESULTS_SEPARATOR_FG)
@@ -3416,6 +3715,8 @@ class ResultsLogPage(ctk.CTkFrame):
         # مفتاح ألوان حالة السجلات
         ctk.CTkLabel(bottom, text=T("■ غير مطبوع"), text_color=RESULTS_ENTERED_LEGEND,
                      font=F(11, True)).pack(side="left", padx=(10, 4))
+        ctk.CTkLabel(bottom, text=T("■ مسجلة"), text_color=RESULTS_SAVED_LEGEND,
+                     font=F(11, True)).pack(side="left", padx=4)
         ctk.CTkLabel(bottom, text=T("■ مطبوع"), text_color=RESULTS_PRINTED_LEGEND,
                      font=F(11, True)).pack(side="left", padx=4)
         ctk.CTkLabel(bottom, text=T("■ طلب بلا نتائج (نقرتان لفتحه)"), text_color="#9AA0A6",
@@ -3506,6 +3807,10 @@ class ResultsLogPage(ctk.CTkFrame):
             printed_ids = self.db.printed_report_ids()
         except Exception:
             printed_ids = set()
+        try:
+            saved_ids = self.db.saved_report_ids()
+        except Exception:
+            saved_ids = set()
 
         if template_filter and template_filter != TEMPLATE_FILTER_ALL:
             records = [
@@ -3513,7 +3818,7 @@ class ResultsLogPage(ctk.CTkFrame):
                 if (rec.get("template") or "").strip() == template_filter
             ]
 
-        # فلتر حالة النتائج: مطبوعة / غير مطبوعة / بلا نتائج (غير مسجلة) / الكل
+        # فلتر حالة النتائج: مسجلة / مطبوعة / غير مطبوعة / بلا نتائج (غير مسجلة) / الكل
         status_filter = ""
         try:
             status_filter = (self.status_var.get() or "").strip()
@@ -3525,11 +3830,16 @@ class ResultsLogPage(ctk.CTkFrame):
                 rid = int(rec["id"])
             except Exception:
                 rid = 0
+            has_results = bool(rec.get("has_results"))
             if rid in printed_ids:
                 return "printed"
-            return "unprinted" if rec.get("has_results") else "unregistered"
+            if has_results and rid in saved_ids:
+                return "saved"
+            return "unprinted" if has_results else "unregistered"
 
-        if status_filter == RESULTS_STATUS_PRINTED:
+        if status_filter == RESULTS_STATUS_SAVED:
+            records = [rec for rec in records if _status_kind(rec) == "saved"]
+        elif status_filter == RESULTS_STATUS_PRINTED:
             records = [rec for rec in records if _status_kind(rec) == "printed"]
         elif status_filter == RESULTS_STATUS_UNPRINTED:
             records = [rec for rec in records if _status_kind(rec) == "unprinted"]
@@ -3575,10 +3885,13 @@ class ResultsLogPage(ctk.CTkFrame):
                     report_id = int(rec["id"])
                 except Exception:
                     report_id = 0
-                # الطباعة لها الأولوية، ثم السجلات التي بها نتائج، ثم طلبات بلا نتائج
+                # الطباعة لها الأولوية، ثم المسجلة تلقائيًا، ثم المسجلة يدويًا، ثم طلبات بلا نتائج
                 if report_id in printed_ids:
                     tags = ("printed",)
                     status_text = T("مطبوع")
+                elif rec.get("has_results") and report_id in saved_ids:
+                    tags = ("saved",)
+                    status_text = T("مسجلة")
                 elif rec.get("has_results"):
                     tags = ("entered",)
                     status_text = T("غير مطبوع")
@@ -3695,7 +4008,9 @@ class ResultsLogPage(ctk.CTkFrame):
             return None
 
     def _on_tree_double_click(self, event):
-        """سجل بلا نتائج: نقرتان تفتحان قالبه في صفحة تسجيل النتائج لإدخال النتائج. السجل الملون: معاينة الطباعة."""
+        """نقرتان على السجل:
+        - الطلبات بلا نتائج والنتائج المسجلة (تلقائيًا أو بـF10): صفحة تسجيل/تعديل التحاليل.
+        - النتائج غير المطبوعة والمطبوعة: معاينة الطباعة."""
         try:
             if self.tree.identify_column(event.x) == "#1":
                 return "break"
@@ -3708,18 +4023,39 @@ class ResultsLogPage(ctk.CTkFrame):
         if not iid or not str(iid).isdigit():
             return "break"
         rec = self._records.get(str(iid))
-        if rec and not rec.get("has_results"):
-            if not self.parent._require_login(
-                T("يجب تسجيل الدخول لتسجيل بيانات المريض وتوثيق الحساب.\nهل تريد فتح نافذة تسجيل الدخول الآن؟"),
-                on_login=lambda: self._open_order_in_home(iid),
-            ):
-                return "break"
-            self._open_order_in_home(iid)
+        if not rec:
             return "break"
-        self.open_selected()
+        try:
+            saved_ids = self.db.saved_report_ids()
+        except Exception:
+            saved_ids = set()
+        try:
+            report_id = int(iid)
+        except Exception:
+            report_id = 0
+        # له نتائج وليس مسجلًا (غير مطبوع) أو مطبوع -> معاينة الطباعة
+        if rec.get("has_results") and report_id not in saved_ids:
+            try:
+                record = self.db.get_reports([report_id]).get(report_id)
+            except Exception:
+                record = None
+            if record:
+                self.open_selected(records=[record])
+            return "break"
+        prompt = (
+            T("يجب تسجيل الدخول لفتح السجل وتوثيق أي تعديل.\nهل تريد فتح نافذة تسجيل الدخول الآن؟")
+            if rec.get("has_results")
+            else T("يجب تسجيل الدخول لتسجيل بيانات المريض وتوثيق الحساب.\nهل تريد فتح نافذة تسجيل الدخول الآن؟")
+        )
+        if not self.parent._require_login(
+            prompt, on_login=lambda: self._open_report_in_home(iid)
+        ):
+            return "break"
+        self._open_report_in_home(iid)
+        return "break"
 
-    def _open_order_in_home(self, iid: str):
-        """فتح طلب بلا نتائج في صفحة تسجيل النتائج بنفس تحاليل قالبه، مثل «تعديل النتيجة»."""
+    def _open_report_in_home(self, iid: str):
+        """فتح السجل في صفحة تسجيل النتائج لمراجعته/تعديله ثم حفظه بنفس رقم السجل."""
         try:
             if not self.winfo_exists():
                 return
@@ -3864,8 +4200,9 @@ class ResultsLogPage(ctk.CTkFrame):
     def _print_type_key(self) -> str:
         return PRINT_TYPE_LABELS.get(self.print_type_var.get(), "result")
 
-    def open_selected(self, print_now: bool = False):
-        records = self._selected_records()
+    def open_selected(self, print_now: bool = False, records=None):
+        if records is None:
+            records = self._selected_records()
         if not records:
             return
         print_type = self._print_type_key()
@@ -3958,8 +4295,12 @@ class ResultsLogPage(ctk.CTkFrame):
         self.refresh()
 
     def make_backup(self):
+        local_dir = os.path.join(BASE_DIR, "backups")
         try:
-            path = self.db.create_backup()
+            try:
+                path = self.db.create_backup(backup_dir=local_dir)
+            except Exception:
+                path = self.db.create_backup()
         except Exception as exc:
             messagebox.showerror(T("خطأ"), T(f"تعذر إنشاء النسخة الاحتياطية:\n{exc}"), parent=self)
             return
@@ -3999,7 +4340,29 @@ class ResultsLogPage(ctk.CTkFrame):
 # ============================================================
 class CBCApp(ctk.CTk):
     def __init__(self):
+        # نطبّق مقياس الواجهة المحفوظ قبل إنشاء نافذة Tk نفسها.
+        # تطبيقه بعد الإنشاء يجعل customtkinter يقيّد أبعاد النافذة مؤقتًا
+        # (600×500) ثم يحرّرها بعد ثانية، وهو ما يظهر كارتجاف/تكبير-تصغير عند الإقلاع.
+        zoom = load_ui_zoom()
+        try:
+            ctk.set_widget_scaling(zoom)
+            ctk.set_window_scaling(zoom)
+        except Exception:
+            zoom = UI_ZOOM_DEFAULT
+
         super().__init__()
+
+        # نسبة تكبير الواجهة محفوظة محليًا (طُبّقت قبل إنشاء النافذة)
+        self._ui_zoom = zoom
+        try:
+            self._base_tk_scaling = float(self.tk.call("tk", "scaling"))
+        except Exception:
+            self._base_tk_scaling = 1.0
+        try:
+            self.tk.call("tk", "scaling", self._base_tk_scaling * self._ui_zoom)
+        except Exception:
+            pass
+
         self.title(f"{APP_NAME} {APP_VERSION}")
         self.geometry("1060x900")
         ctk.set_appearance_mode("dark")
@@ -4087,11 +4450,23 @@ class CBCApp(ctk.CTk):
         self.load_template(self.current_template_name)
         self._refresh_user_indicator()
 
-        # فتح البرنامج مكبّرًا على كامل الشاشة في كل تشغيل
-        try:
-            self.after(80, self._maximize_main_window)
-        except Exception:
-            pass
+        # مجلد التسجيل التلقائي المحفوظ: يظهر في مسار التقرير ويُفحص تلقائيًا كل 5 دقائق
+        self._auto_scan_job = None
+        self._auto_scan_running = False
+        # فهرس الملفات في الذاكرة فقط: يُمسح عند الإغلاق ويُعاد بناؤه عند الفتح
+        self._auto_scan_queue = queue.Queue()
+        self._auto_scan_thread = None
+        self._auto_scan_texts: dict = {}     # مسار الملف -> (الحجم، وقت التعديل، النص)
+        self._auto_scan_signature = None     # (وقت تعديل القاعدة، تاريخ اليوم، بصمة الملفات)
+        self._auto_scan_db_mtime = None
+        self._auto_scan_records = None
+        self._auto_scan_records_date = None
+        self.auto_register_folder = load_auto_register_folder()
+        self._show_auto_register_folder()
+        self._schedule_auto_scan(AUTO_SCAN_FIRST_MS)
+
+        # البرنامج يفتح بحجمه الطبيعي المحفوظ (1060×900) دون تكبير تلقائي،
+        # حتى لا ترتجف النافذة بين الحجم الصغير والمكبّر عند بدء التشغيل.
 
         # لا يمكن استخدام البرنامج قبل تسجيل الدخول: استعادة جلسة محفوظة أو عرض النافذة
         try:
@@ -4109,13 +4484,11 @@ class CBCApp(ctk.CTk):
             except Exception:
                 pass
 
-        # النسخ الاحتياطي اليومي: بعد ظهور النافذة وفي خيط خلفي، ثم فحص دوري
-        # (كان نسخ القاعدة على الشبكة متزامنًا فيجمّد الإقلاع عدة ثوانٍ)
+        # النسخ الاحتياطي: يبدأ العدّ من لحظة تشغيل البرنامج ثم يتكرر كل ساعة،
+        # ويُنفّذ في خيط خلفي داخل مجلد البرنامج (نسخ القاعدة على الشبكة متزامنًا كان يجمّد الإقلاع).
         self._backup_job = None
-        try:
-            self._backup_job = self.after(1500, self._run_daily_backup)
-        except Exception:
-            self._backup_job = None
+        self._start_hourly_backup_clock()
+        self._start_database_health_check()
 
         if not register_pdf_fonts():
             self.log("تحذير: لم يتم العثور على خط عربي لملف PDF. ضع خطًا في مجلد fonts باسم Regular.ttf وBold.ttf.")
@@ -4127,6 +4500,14 @@ class CBCApp(ctk.CTk):
         self.bind("<Map>", self._on_main_map, add="+")
         # F10 = حفظ النتائج (يعمل من أي خانة إدخال داخل النافذة الرئيسية)
         self.bind("<F10>", self._on_save_shortcut, add="+")
+        # تصحيح اختيار الكلمة العربية بالنقر المزدوج (Tk يعكس الترتيب البصري للنص العربي)
+        for _cls in ("Entry", "TEntry"):
+            try:
+                self.bind_class(
+                    _cls, "<Double-Button-1>", self._on_arabic_double_click, add="+"
+                )
+            except Exception:
+                pass
 
     def _open_database_with_fallback(self):
         """فتح قاعدة البيانات المشتركة، أو إنشاء قاعدة محلية بجانب البرنامج إذا تعذّر الوصول إليها."""
@@ -4180,29 +4561,102 @@ class CBCApp(ctk.CTk):
         except Exception:
             pass
 
-    def _make_daily_backup(self) -> str:
-        """نسخة احتياطية يومية بجانب قاعدة البيانات، أو بجانب البرنامج إذا تعذّر الوصول لمجلد القاعدة."""
-        try:
-            path = self.db.auto_backup()
-        except Exception as exc:
-            # مجلد النسخ بجانب القاعدة غير متاح (صلاحيات/شبكة): نحاول بجانب البرنامج
-            local_dir = os.path.join(BASE_DIR, "backups")
-            try:
-                path = self.db.auto_backup(backup_dir=local_dir)
-            except Exception as fallback_exc:
-                raise RuntimeError(f"{exc} / {fallback_exc}") from fallback_exc
-            if path:
-                self.log(
-                    f"تعذر إنشاء النسخة الاحتياطية بجانب قاعدة البيانات ({exc}). "
-                    f"تم إنشاؤها بجانب البرنامج: {path}"
-                )
-            return path
-        if path:
-            self.log(f"نسخة احتياطية يومية: {path}")
-        return path
+    def _local_backup_dir(self) -> str:
+        """مجلد النسخ الاحتياطي داخل مجلد البرنامج (وليس بجانب قاعدة الشبكة)."""
+        return os.path.join(BASE_DIR, "backups")
 
-    def _schedule_daily_backup(self, delay_ms: int = DAILY_BACKUP_INTERVAL_MS):
-        """جدولة فحص النسخة الاحتياطية اليومية (مرة واحدة يوميًا كحد أقصى)."""
+    def _backup_library_files(self, backup_dir: str = "", keep: int = 20) -> list:
+        """نسخة احتياطية يومية لملفات المكتبة (القوالب + التحاليل المضافة + سجل الجودة).
+
+        تُحفظ داخل مجلد البرنامج مرة واحدة يوميًا مع الاحتفاظ بآخر keep نسخة من كل ملف.
+        ترجع قائمة الملفات التي أُنشئت الآن.
+        """
+        target_dir = backup_dir or self._local_backup_dir()
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError:
+            return []
+        today = datetime.now().strftime("%Y%m%d")
+        sources = (
+            (CONFIG_FILE, "templates_config"),
+            (custom_library_file(), "tests_library_custom"),
+            (self._quality_log_path(), "quality_log"),
+        )
+        created = []
+        for source, prefix in sources:
+            try:
+                if not source or not os.path.isfile(source):
+                    continue
+                existing = [
+                    name for name in os.listdir(target_dir)
+                    if name.startswith(f"{prefix}-{today}-") and name.endswith(".json")
+                ]
+                if existing:
+                    continue
+                stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                target = os.path.join(target_dir, f"{prefix}-{stamp}.json")
+                shutil.copy2(source, target)
+                created.append(target)
+                backups = sorted(
+                    name for name in os.listdir(target_dir)
+                    if name.startswith(prefix + "-") and name.endswith(".json")
+                )
+                for old in backups[:-keep]:
+                    try:
+                        os.remove(os.path.join(target_dir, old))
+                    except OSError:
+                        pass
+            except OSError:
+                continue
+        return created
+
+    def _machine_backup_offset_ms(self) -> int:
+        """فارق زمني ثابت لكل جهاز حتى لا تنسخ كل الأجهزة في اللحظة نفسها.
+
+        يُحسب من اسم الجهاز (COMPUTERNAME) فيبقى ثابتًا مع كل تشغيل،
+        وبذلك تختلف دقيقة النسخ بين الأجهزة دون أي إعداد يدوي.
+        المدى: من 0 إلى 9 دقائق تقريبًا.
+        """
+        name = (os.environ.get("COMPUTERNAME") or "").strip().casefold()
+        seed = 0
+        for ch in name:
+            seed = (seed * 131 + ord(ch)) & 0xFFFFFFFF
+        return (seed % 540) * 1000
+
+    def _start_hourly_backup_clock(self):
+        """أول نسخة بعد ساعة من تشغيل البرنامج (+ فارق الجهاز)، ثم كل ساعة.
+
+        العدّ يبدأ عند تشغيل البرنامج نفسه، لا عند منتصف الليل،
+        فكل برنامج يعمل باك أب في وقت مختلف عن غيره.
+        """
+        self._schedule_hourly_backup(
+            HOURLY_BACKUP_INTERVAL_MS + self._machine_backup_offset_ms()
+        )
+
+    def _start_database_health_check(self):
+        """فحص سلامة قاعدة البيانات في الخلفية عند الإقلاع (لا يمنع العمل).
+
+        يُسجَّل الناتج في ملف السجل دائمًا، ويظهر في شريط السجل فقط عند وجود مشكلة.
+        """
+
+        def _worker():
+            try:
+                status = self.db.quick_check()
+            except Exception as exc:
+                status = f"failed: {exc}"
+            try:
+                LOGGER.info("Database quick_check: %s", status)
+            except Exception:
+                pass
+            if str(status).strip().lower() != "ok":
+                self._after_backup(
+                    lambda status=status: self.log(f"تحذير: فحص سلامة قاعدة البيانات: {status}")
+                )
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _schedule_hourly_backup(self, delay_ms: int = HOURLY_BACKUP_INTERVAL_MS):
+        """جدولة النسخة الاحتياطية التالية داخل مجلد البرنامج (كل ساعة)."""
         if getattr(self, "_backup_job", None) is not None:
             try:
                 self.after_cancel(self._backup_job)
@@ -4210,41 +4664,58 @@ class CBCApp(ctk.CTk):
                 pass
         self._backup_job = None
         try:
-            self._backup_job = self.after(delay_ms, self._run_daily_backup)
+            self._backup_job = self.after(int(delay_ms), self._run_hourly_backup)
         except Exception:
             self._backup_job = None
 
-    def _run_daily_backup(self):
+    def _run_hourly_backup(self):
         """تشغيل النسخة الاحتياطية في خيط خلفي حتى لا تتجمد الواجهة أثناء النسخ على الشبكة."""
         self._backup_job = None
-        threading.Thread(target=self._daily_backup_worker, daemon=True).start()
+        threading.Thread(target=self._hourly_backup_worker, daemon=True).start()
 
-    def _daily_backup_worker(self):
+    def _hourly_backup_worker(self):
+        local_dir = self._local_backup_dir()
+        # 1) نسخة يومية لملفات المكتبة (القوالب/التحاليل/الجودة) — تتغير نادرًا
+        try:
+            created = self._backup_library_files(local_dir)
+            if created:
+                names = "، ".join(os.path.basename(path) for path in created)
+                self._after_backup(
+                    lambda names=names: self.log(f"نسخة احتياطية للمكتبة (مجلد البرنامج): {names}")
+                )
+        except Exception as exc:
+            self._after_backup(
+                lambda exc=exc: self.log(f"تعذر إنشاء نسخة احتياطية للمكتبة: {exc}")
+            )
+        # 2) نسخة ساعية لقاعدة البيانات داخل مجلد البرنامج
         try:
             try:
-                path = self.db.auto_backup_standalone()
+                path = self.db.auto_backup_standalone(
+                    backup_dir=local_dir, keep=BACKUP_KEEP
+                )
             except Exception as exc:
-                # مجلد النسخ بجانب القاعدة غير متاح (صلاحيات/شبكة): نحاول بجانب البرنامج
-                local_dir = os.path.join(BASE_DIR, "backups")
+                # مجلد البرنامج غير قابل للكتابة: نحاول بجانب قاعدة البيانات
                 try:
-                    path = self.db.auto_backup_standalone(backup_dir=local_dir)
+                    path = self.db.auto_backup_standalone(keep=BACKUP_KEEP)
                 except Exception as fallback_exc:
                     self._after_backup(
-                        lambda: self.log(f"تعذر إنشاء النسخة الاحتياطية اليومية: {exc} / {fallback_exc}")
+                        lambda: self.log(f"تعذر إنشاء النسخة الاحتياطية الساعية: {exc} / {fallback_exc}")
                     )
                     return
                 if path:
                     self._after_backup(
-                        lambda: self.log(
-                            f"تعذر إنشاء النسخة الاحتياطية بجانب قاعدة البيانات ({exc}). "
-                            f"تم إنشاؤها بجانب البرنامج: {path}"
+                        lambda path=path: self.log(
+                            f"تعذر إنشاء النسخة الاحتياطية داخل مجلد البرنامج. "
+                            f"تم إنشاؤها بجانب قاعدة البيانات: {path}"
                         )
                     )
             else:
                 if path:
-                    self._after_backup(lambda: self.log(f"نسخة احتياطية يومية: {path}"))
+                    self._after_backup(
+                        lambda path=path: self.log(f"نسخة احتياطية ساعية (مجلد البرنامج): {path}")
+                    )
         finally:
-            self._after_backup(self._schedule_daily_backup)
+            self._after_backup(self._schedule_hourly_backup)
 
     def _after_backup(self, fn):
         """تنفيذ تحديث واجهة من نتيجة الخيط الخلفي بعد إغلاق النافذة بأمان."""
@@ -4282,7 +4753,43 @@ class CBCApp(ctk.CTk):
         self._auto_minimized = []
 
     def _maximize_main_window(self):
-        """تكبير النافذة الرئيسية لتأخذ كامل الشاشة عند كل تشغيل."""
+        """تكبير النافذة الرئيسية عند طلبه (بعد تغيير مقياس الواجهة وهي مكبّرة).
+
+        لا يُستدعى تلقائيًا عند الإقلاع: البرنامج يفتح بحجمه الطبيعي فقط.
+        على ويندوز: state("zoomed") في Tk قد يحسب حجمًا أصغر من الشاشة عند تفعيل
+        تكبير الواجهة/DPI، لذلك نضبط النافذة على مساحة العمل الفعلية ثم نكبّرها
+        عبر ShowWindow(SW_MAXIMIZE)."""
+        try:
+            self.update_idletasks()
+        except Exception:
+            pass
+        if os.name == "nt":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                user32 = ctypes.windll.user32
+                hwnd = user32.GetParent(self.winfo_id()) or self.winfo_id()
+                if hwnd:
+                    work = wintypes.RECT()
+                    user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(work), 0)
+                    cur = wintypes.RECT()
+                    user32.GetWindowRect(hwnd, ctypes.byref(cur))
+                    cur_w, cur_h = cur.right - cur.left, cur.bottom - cur.top
+                    work_w, work_h = work.right - work.left, work.bottom - work.top
+                    # إن كانت النافذة أصغر من مساحة العمل نعيدها لوضعها الطبيعي
+                    # ونضبط حجمها أولًا، ثم نكبّرها (المكبّرة تتجاهل MoveWindow).
+                    if work_w > 0 and work_h > 0 and (
+                        cur_w < work_w * 0.9 or cur_h < work_h * 0.9
+                    ):
+                        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+                        user32.MoveWindow(
+                            hwnd, work.left, work.top, work_w, work_h, True
+                        )
+                    user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+                    return
+            except Exception:
+                pass
         try:
             self.state("zoomed")
         except Exception:
@@ -4292,6 +4799,44 @@ class CBCApp(ctk.CTk):
                 )
             except Exception:
                 pass
+
+    # ---------- تكبير/تصغير الواجهة ----------
+    def _zoom_percent_text(self) -> str:
+        return f"{int(round(self._ui_zoom * 100))}%"
+
+    def _apply_ui_zoom(self, value, persist: bool = True):
+        """تطبيق نسبة التكبير على عناصر CustomTkinter وخطوط Tk ثم حفظها محليًا."""
+        target = _clamp_ui_zoom(value)
+        if abs(target - self._ui_zoom) < 0.001:
+            return
+        try:
+            ctk.set_widget_scaling(target)
+            ctk.set_window_scaling(target)
+            self.tk.call("tk", "scaling", self._base_tk_scaling * target)
+        except Exception:
+            return
+        self._ui_zoom = target
+        try:
+            self.zoom_label.configure(text=self._zoom_percent_text())
+        except Exception:
+            pass
+        if persist:
+            save_ui_zoom(target)
+        # النافذة الرئيسية تبقى مكبّرة بعد تغيير مقياس النوافذ
+        try:
+            if self.state() == "zoomed":
+                self.after(10, self._maximize_main_window)
+        except Exception:
+            pass
+
+    def zoom_in(self):
+        self._apply_ui_zoom(self._ui_zoom + UI_ZOOM_STEP)
+
+    def zoom_out(self):
+        self._apply_ui_zoom(self._ui_zoom - UI_ZOOM_STEP)
+
+    def reset_ui_zoom(self):
+        self._apply_ui_zoom(UI_ZOOM_DEFAULT)
 
     # ---------- بناء الواجهة ----------
     def _build_ui(self):
@@ -4316,6 +4861,25 @@ class CBCApp(ctk.CTk):
         )
         self.user_label = ctk.CTkLabel(header, text=T("غير مسجل"), font=F(12, True), anchor="e")
         self.user_label.pack(side="right", padx=(6, 6))
+
+        # تكبير/تصغير الواجهة (يفيد الشاشات التي يظهر عليها البرنامج أكبر من المعتاد)
+        self.zoom_box = ctk.CTkFrame(header, fg_color="transparent")
+        self.zoom_box.pack(side="right", padx=(6, 6))
+        ctk.CTkButton(
+            self.zoom_box, text="-", width=30, height=30, font=F(15, True),
+            fg_color="#2B3A4A", hover_color="#1F4E78", command=self.zoom_out,
+        ).pack(side="right", padx=1)
+        self.zoom_label = ctk.CTkLabel(
+            self.zoom_box, text=self._zoom_percent_text(), width=46, font=F(11, True),
+            cursor="hand2",
+        )
+        self.zoom_label.pack(side="right", padx=1)
+        ctk.CTkButton(
+            self.zoom_box, text="+", width=30, height=30, font=F(15, True),
+            fg_color="#2B3A4A", hover_color="#1F4E78", command=self.zoom_in,
+        ).pack(side="right", padx=1)
+        # نقر مزدوج على النسبة يعيدها إلى 100%
+        self.zoom_label.bind("<Double-Button-1>", lambda _e: self.reset_ui_zoom())
 
         # تبويبات أعلى النافذة (أزرار أوضح وبحجم مناسب)
         self.main_tabs = ctk.CTkTabview(
@@ -4355,16 +4919,24 @@ class CBCApp(ctk.CTk):
         )
         self.path_entry = ctk.CTkEntry(
             img_frame, textvariable=self.selected_image_path, width=450, font=F(12),
-            placeholder_text=T("اختر ملف صورة..."),
+            placeholder_text=T("اختر صورة أو ملف PDF/TXT..."),
         )
         self.path_entry.grid(row=0, column=1, padx=6, pady=8)
-        ctk.CTkButton(img_frame, text=T("اختيار صورة"), width=110, font=F(12), command=self.browse_image).grid(
+        ctk.CTkButton(img_frame, text=T("اختيار ملف"), width=110, font=F(12), command=self.browse_image).grid(
             row=0, column=2, padx=(10, 4), pady=8
         )
         ctk.CTkButton(
             img_frame, text=T("استعراض الصورة"), width=125, font=F(12), fg_color="#1E6F50",
             hover_color="#15523B", command=self.open_image_preview,
         ).grid(row=0, column=3, padx=(4, 10), pady=8)
+        # يظهر فقط لحساب المدير (يُدار من _refresh_auto_register_button)
+        self.auto_register_btn = ctk.CTkButton(
+            img_frame, text=T("التسجيل التلقائي"), width=135, font=F(12),
+            fg_color="#6A3D9A", hover_color="#4E2A75",
+            command=self.auto_register_from_folder,
+        )
+        self.auto_register_btn.grid(row=0, column=4, padx=(0, 10), pady=8)
+        self.auto_register_btn.grid_remove()
         ctk.CTkCheckBox(
             img_frame, text=T("تجربة التدوير تلقائيًا"), font=F(12), variable=self.auto_rotate_var
         ).grid(row=1, column=1, padx=6, pady=(0, 8), sticky="w")
@@ -4373,7 +4945,9 @@ class CBCApp(ctk.CTk):
         ).grid(row=1, column=2, padx=6, pady=(0, 8), sticky="w")
         attempts_box = ctk.CTkFrame(img_frame, fg_color="transparent")
         attempts_box.grid(row=1, column=3, padx=(4, 10), pady=(0, 8), sticky="e")
-        ctk.CTkLabel(attempts_box, text=T("عدد المحاولات:"), font=F(12)).pack(side="right", padx=(4, 2))
+        ctk.CTkLabel(
+            attempts_box, text=T("عدد المحاولات (2 أسرع، 4 أدق):"), font=F(12)
+        ).pack(side="right", padx=(4, 2))
         self.ocr_attempts_menu = ctk.CTkComboBox(
             attempts_box, values=["1", "2", "3", "4"], variable=self.ocr_attempts_var,
             width=64, font=F(12), dropdown_font=F(12), state="readonly",
@@ -4426,6 +5000,13 @@ class CBCApp(ctk.CTk):
         )
         self.comment_btn.grid(row=2, column=5, padx=8, pady=6, sticky="w")
 
+        # زر سجل التحاليل فوق زر «إضافة تعليق»
+        self.home_library_btn = ctk.CTkButton(
+            patient_frame, text=T("سجل التحاليل"), width=120, font=F(12),
+            fg_color="#1E6F50", hover_color="#15523B", command=self.open_test_library,
+        )
+        self.home_library_btn.grid(row=1, column=5, padx=8, pady=6, sticky="w")
+
         # أي كتابة في بيانات المريض هنا تجعل صفحة تسجيل النتائج مصدر المزامنة
         for _entry in self._home_patient_entries().values():
             _entry.bind("<KeyRelease>", lambda _e: self._mark_patient_source("home"), add="+")
@@ -4448,16 +5029,16 @@ class CBCApp(ctk.CTk):
             side="left", padx=4, pady=8
         )
         ctk.CTkButton(
-            tpl_frame, text=T("تحديث القالب"), width=100, font=F(12), fg_color="#5A6268",
-            hover_color="#43494F", command=self.refresh_current_template,
+            tpl_frame, text=T("حذف قالب"), width=85, font=F(12), fg_color="#8B2635",
+            hover_color="#641B26", command=self.delete_current_template,
         ).pack(side="left", padx=4, pady=8)
         ctk.CTkButton(
             tpl_frame, text=T("حفظ القالب والترتيب"), width=125, font=F(12), fg_color="#1F4E78",
             hover_color="#153754", command=self.save_current_template,
         ).pack(side="left", padx=4, pady=8)
         ctk.CTkButton(
-            tpl_frame, text=T("حذف قالب"), width=85, font=F(12), fg_color="#8B2635",
-            hover_color="#641B26", command=self.delete_current_template,
+            tpl_frame, text=T("تحديث القالب"), width=100, font=F(12), fg_color="#5A6268",
+            hover_color="#43494F", command=self.refresh_current_template,
         ).pack(side="left", padx=4, pady=8)
 
         ctk.CTkLabel(tpl_frame, text=T("الجنس:"), font=F(13, True)).pack(side="left", padx=(10, 4), pady=8)
@@ -4470,52 +5051,14 @@ class CBCApp(ctk.CTk):
         # كتابة (Male / Female / ذكر / انثى) في خانة النوع تضبط الاختيار تلقائيًا
         self.sex_entry.bind("<KeyRelease>", self._sync_sex_from_entry, add="+")
 
-        # إضافة تحليل
-        add_test_frame = ctk.CTkFrame(self.home_tab)
-        add_test_frame.pack(fill="x", padx=20, pady=5)
-
-        ctk.CTkLabel(add_test_frame, text=T("إضافة تحليل:"), font=F(13, True)).grid(
-            row=0, column=0, padx=(12, 6), pady=8, sticky="w"
-        )
-        self.new_test_entry = ctk.CTkEntry(
-            add_test_frame, width=170, font=F(12), placeholder_text=T("اسم التحليل (مثال: HGB)")
-        )
-        self.new_test_entry.grid(row=0, column=1, padx=4, pady=8)
-        self.new_test_entry.bind("<Return>", lambda _e: self.on_add_test_clicked())
-
-        self.new_ref_entry = ctk.CTkEntry(
-            add_test_frame, width=170, font=F(12), placeholder_text="12.0 - 15.5"
-        )
-        self.new_ref_entry.grid(row=0, column=2, padx=4, pady=8)
-        self.new_ref_entry.bind("<FocusOut>", lambda _e: self._normalize_ref_entry(self.new_ref_entry), add="+")
-        self.new_ref_entry.bind("<Return>", lambda _e: self._normalize_ref_entry(self.new_ref_entry), add="+")
-
-        self.new_unit_entry = ctk.CTkEntry(add_test_frame, width=120, font=F(12), placeholder_text="Unit (g/dL)")
-        self.new_unit_entry.grid(row=0, column=3, padx=4, pady=8)
-
-        self.new_price_entry = ctk.CTkEntry(
-            add_test_frame, width=110, font=F(12), placeholder_text=T("السعر"),
-            validate="key", validatecommand=self._num_entry_vcmd,
-        )
-        self.new_price_entry.grid(row=0, column=4, padx=4, pady=8)
-
-        ctk.CTkButton(add_test_frame, text=T("+ إضافة"), width=95, font=F(12), command=self.on_add_test_clicked).grid(
-            row=0, column=5, padx=8, pady=8
-        )
-        # نافذة مكتبة التحاليل: الضغط على أي تحليل يضيفه بالرفرنس والوحدة
-        ctk.CTkButton(
-            add_test_frame, text=T("سجل التحاليل"), width=120, font=F(12),
-            fg_color="#1E6F50", hover_color="#15523B", command=self.open_test_library,
-        ).grid(row=0, column=6, padx=(0, 10), pady=8)
-
-        # قائمة التحاليل
+        # قائمة التحاليل: تأخذ المساحة المتبقية لعرض أكبر عدد من التحاليل
         self.tests_scroll = ctk.CTkScrollableFrame(
             self.home_tab,
-            height=170,
+            height=240,
             label_text=T("التحاليل | النتيجة (تُطبع فقط إذا كانت لها قيمة) | Ref. Range | الوحدة | السعر | الترتيب ▲▼"),
             label_font=F(12, True),
         )
-        self.tests_scroll.pack(fill="x", padx=20, pady=5)
+        self.tests_scroll.pack(fill="both", expand=True, padx=20, pady=5)
 
         # الأزرار الرئيسية: ستة أزرار متساوية تتوزع على كامل العرض
         actions_frame = ctk.CTkFrame(self.home_tab, fg_color="transparent")
@@ -4922,17 +5465,41 @@ class CBCApp(ctk.CTk):
         except Exception:
             pass
 
+    def _find_order_group_by_template(self, template_name: str):
+        """إرجاع iid مجموعة القالب الموجودة في جدول الطلب (بمقارنة الاسم المتسامحة)."""
+        key = canon(str(template_name or ""))
+        if not key:
+            return None
+        for gid, tpl_name in list(self.order_group_names.items()):
+            try:
+                if canon(tpl_name) == key and self.order_tree.exists(gid):
+                    return gid
+            except Exception:
+                continue
+        return None
+
     def _order_add_template(self):
-        """إضافة القالب كرأس مجموعة في جدول الطلب مع كل تحاليله."""
+        """إضافة القالب كرأس مجموعة في جدول الطلب مع كل تحاليله (مرة واحدة فقط)."""
         name = self.reg_template_var.get().strip()
         if not name:
             messagebox.showwarning(T("تنبيه"), T("اختر قالبًا أولًا."), parent=self)
             return
+        existing_gid = self._find_order_group_by_template(name)
+        if existing_gid:
+            self.order_tree.item(existing_gid, open=True)
+            self.order_tree.selection_set(existing_gid)
+            self.order_tree.see(existing_gid)
+            self.order_status_lbl.configure(
+                text=T(f"القالب موجود بالفعل: {name}")
+            )
+            return
         items = list(self.config_data["templates"].get(name) or [])
         self._order_seq += 1
         gid = f"g{self._order_seq}"
+        # القالب يُضاف مطويًا (مغلقًا) افتراضيًا حتى يبقى جدول الطلب مختصرًا،
+        # ويُفتح بالنقر على سهم القالب عند الحاجة لمراجعة تحاليله.
         self.order_tree.insert(
-            "", "end", iid=gid, text=name, open=True, tags=("group",),
+            "", "end", iid=gid, text=name, open=False, tags=("group",),
             values=("", "", "", ""),
         )
         self.order_group_names[gid] = name
@@ -4942,7 +5509,7 @@ class CBCApp(ctk.CTk):
         self.order_tree.selection_set(gid)
         self.order_tree.see(gid)
         self.order_status_lbl.configure(
-            text=T(f"تمت إضافة القالب: {name} ({len(items)} تحليل)")
+            text=T(f"تمت إضافة القالب: {name} ({len(items)} تحليل) - مطوي، اضغط عليه لعرض التحاليل")
         )
 
     def _order_insert_test(self, group_iid, name, ref="", unit="", price="", checked=False):
@@ -5301,6 +5868,982 @@ class CBCApp(ctk.CTk):
         self.log(
             f"بدء إدخال نتائج طلب '{self.order_group_names.get(gid, '')}' (سجل رقم {rid})."
         )
+
+    # ---------- التسجيل التلقائي من ملفات الأجهزة النصية (للمدير فقط) ----------
+    @staticmethod
+    def _clean_patient_key(value: str) -> str:
+        return str(value or "").strip().strip(".,:;-_/").casefold()
+
+    @staticmethod
+    def _norm_patient_key(value: str) -> str:
+        """نسخة بلا فواصل (P-1001 = P1001) للمقارنة المتسامحة فقط عند عدم وجود تطابق حرفي."""
+        return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
+
+    @staticmethod
+    def _first_labeled_value(text: str, pattern) -> str:
+        """أول قيمة بعد تسمية صريحة (رقم المريض / رقم المعمل) داخل الملف."""
+        for match in pattern.finditer(text or ""):
+            value = str(match.group(1) or "").strip()
+            if value:
+                return value
+        return ""
+
+    @staticmethod
+    def _auto_number_candidates(text: str, filename: str, pattern) -> list:
+        """كل الأرقام المحتملة في الملف: تسمية صريحة، ثم اسم الملف وأجزاؤه."""
+        candidates = [m.group(1) for m in pattern.finditer(text or "")]
+        stem = os.path.splitext(os.path.basename(filename))[0]
+        candidates.append(stem)
+        parts = re.split(r"[^A-Za-z0-9]+", stem)
+        candidates.extend(parts)
+        # دمج أجزاء اسم الملف (Result_P-1001_2024 ← P1001)
+        for size in (2, 3):
+            for i in range(len(parts) - size + 1):
+                candidates.append("".join(parts[i:i + size]))
+        return candidates
+
+    def _auto_match_key(self, text: str, filename: str, known_keys: set, pattern) -> str:
+        """مطابقة رقم (مريض أو معمل) **كاملًا**: التسمية الصريحة أولًا، ثم اسم الملف.
+        اسم الملف يُجرَّب أيضًا إذا لم تطابق التسمية الصريحة، لأن أسماء الملفات
+        كثيرًا ما تكون رقم المريض أو رقم المعمل.
+        لا تُقبل المطابقة الجزئية: الرقم 12 لا يطابق 12112 أو 55512."""
+        candidates = self._auto_number_candidates(text, filename, pattern)
+
+        seen = set()
+        for candidate in candidates:
+            key = self._clean_patient_key(candidate)
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            if key in known_keys:
+                return key
+
+        # تطابق متسامح مع الفواصل فقط (P-12 = P12)، وبشرط تطابق الرقم كاملًا
+        norm_map: dict = {}
+        for known in known_keys:
+            norm = self._norm_patient_key(known)
+            if len(norm) >= 2:
+                norm_map.setdefault(norm, set()).add(known)
+        for candidate in candidates:
+            norm = self._norm_patient_key(candidate)
+            matches = norm_map.get(norm) if len(norm) >= 2 else None
+            if matches and len(matches) == 1:
+                return next(iter(matches))
+        return None
+
+    def _pending_orders_for_auto_register(self, records: list = None) -> list:
+        """كل السجلات غير المحذوفة التي لا تحتوي أي نتيجة محفوظة."""
+        if records is None:
+            records = self.db.search(order="newest")
+        return [rec for rec in records if not rec.get("has_results")]
+
+    def _completed_index(self, records: list):
+        """فهرسة السجلات التي تحتوي نتيجة محفوظة برقم المريض ورقم المعمل."""
+        by_patient: dict = {}
+        by_lab: dict = {}
+        for rec in records or []:
+            pkey = self._clean_patient_key(rec.get("patient_no"))
+            if pkey:
+                by_patient.setdefault(pkey, []).append(rec)
+            lkey = self._clean_patient_key(rec.get("lab_no"))
+            if lkey:
+                by_lab.setdefault(lkey, []).append(rec)
+        return by_patient, by_lab
+
+    def _lookup_completed(self, index: dict, values: list) -> list:
+        """السجلات المكتملة التي يطابق رقمها أي قيمة (مع تسامح الفواصل)."""
+        found = []
+        norm_index = None
+        for value in values or []:
+            key = self._clean_patient_key(value)
+            if not key:
+                continue
+            if key in index:
+                found.extend(index[key])
+                continue
+            norm = self._norm_patient_key(value)
+            if len(norm) < 2:
+                continue
+            if norm_index is None:
+                norm_index = {}
+                for known, recs in index.items():
+                    known_norm = self._norm_patient_key(known)
+                    if len(known_norm) >= 2:
+                        norm_index.setdefault(known_norm, []).extend(recs)
+            found.extend(norm_index.get(norm, []))
+        seen, unique = set(), []
+        for rec in found:
+            rid = int(rec.get("id") or 0)
+            if rid and rid not in seen:
+                seen.add(rid)
+                unique.append(rec)
+        return unique
+
+    def _previous_result_for(self, rec: dict, patient_key: str, lab_key: str,
+                             file_lab_no: str, completed_by_patient: dict,
+                             completed_by_lab: dict):
+        """هل توجد نتيجة مسبقة محفوظة لنفس الرقم والقالب؟
+        يرجع (نوع الرقم المطابق، سجل النتيجة السابقة) أو ('', None)."""
+        template = str(rec.get("template") or "").strip()
+        for done in completed_by_lab.get(lab_key or "", []):
+            if str(done.get("template") or "").strip() == template:
+                return "رقم المعمل", done
+        if not patient_key:
+            return "", None
+        file_lab = self._clean_patient_key(file_lab_no)
+        for done in completed_by_patient.get(patient_key, []):
+            if str(done.get("template") or "").strip() != template:
+                continue
+            done_lab = self._clean_patient_key(done.get("lab_no"))
+            # عينة مختلفة لنفس المريض والتحليل: ليست نتيجة مكررة
+            if file_lab and done_lab and file_lab != done_lab:
+                continue
+            return "رقم المريض", done
+        return "", None
+
+    @staticmethod
+    def _same_registered_values(file_values: dict, done_rows) -> bool:
+        """هل قيم الملف مطابقة تمامًا لقيم نتيجة محفوظة؟
+        تُستخدم لمنع تكرار نفس النتيجة فقط، لا لمنع عينة جديدة بنفس المريض والقالب."""
+        if not file_values:
+            return False
+        done_values = {}
+        for row in done_rows or []:
+            try:
+                name = str(row[0] or "").strip()
+                value = str(row[1] or "").strip()
+            except Exception:
+                continue
+            if name and value:
+                done_values[name] = value
+        if not done_values:
+            return False
+        overlap = 0
+        for name, value in file_values.items():
+            saved = done_values.get(name)
+            if saved is None:
+                # الملف يضيف تحليلًا غير موجود في النتيجة السابقة: نتيجة أحدث/أكمل
+                return False
+            if str(value).strip() != str(saved).strip():
+                return False
+            overlap += 1
+        return overlap > 0
+
+    def _auto_folder_start_dir(self) -> str:
+        folder = str(getattr(self, "auto_register_folder", "") or "").strip()
+        return folder if folder and os.path.isdir(folder) else ""
+
+    def _remember_auto_register_folder(self, folder: str):
+        """حفظ مجلد النتائج وإظهاره في خانة مسار صورة التقرير."""
+        folder = str(folder or "").strip()
+        if not folder:
+            return
+        self.auto_register_folder = folder
+        save_auto_register_folder(folder)
+        try:
+            self.selected_image_path.set(folder)
+        except Exception:
+            pass
+        self.log(f"مجلد التسجيل التلقائي: {folder}")
+
+    def _show_auto_register_folder(self):
+        """عرض مجلد التسجيل التلقائي المحفوظ في خانة مسار التقرير."""
+        folder = str(getattr(self, "auto_register_folder", "") or "").strip()
+        if not folder:
+            return
+        try:
+            current = self.selected_image_path.get().strip()
+            if current and not os.path.isdir(current):
+                return  # المستخدم اختار ملف تقرير فعليًا
+            self.selected_image_path.set(folder)
+        except Exception:
+            pass
+
+    def _txt_files_in_folder(self, folder: str) -> list:
+        """ملفات TXT داخل المجلد، الأحدث أولًا (عند تكرار ملف لنفس المريض يُعتمد الأحدث)."""
+        files = [
+            entry.path for entry in os.scandir(folder)
+            if entry.is_file() and entry.name.lower().endswith(".txt")
+        ]
+        try:
+            files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+        except OSError:
+            pass
+        return files
+
+    def auto_register_from_folder(self, folder: str = None):
+        """فحص مجلد ملفات TXT في الخلفية، ثم حفظ النتائج بعد تأكيد المدير.
+        يُحفظ المجلد ويُفحص تلقائيًا كل 5 دقائق، ولا يتجمد البرنامج أثناء الفحص."""
+        user = self.current_user or {}
+        if (user.get("role") or "").lower() != "admin":
+            messagebox.showwarning(
+                T("التسجيل التلقائي"),
+                T("هذه العملية متاحة لحساب المدير فقط."),
+                parent=self,
+            )
+            return
+        if not self._require_login():
+            return
+        if getattr(self, "_auto_scan_running", False):
+            messagebox.showinfo(
+                T("التسجيل التلقائي"),
+                T("البحث التلقائي الدوري يعمل الآن، حاول بعد قليل."),
+                parent=self,
+            )
+            return
+
+        if not folder:
+            initial = self._auto_folder_start_dir()
+            dialog_args = {"title": T("اختر مجلد ملفات النتائج النصية")}
+            if initial:
+                dialog_args["initialdir"] = initial
+            folder = filedialog.askdirectory(**dialog_args)
+        if not folder:
+            return
+        self._remember_auto_register_folder(folder)
+
+        # الفحص والمطابقة والقراءة من الشبكة تتم في خيط خلفي واحد يُعاد استخدامه
+        self._auto_scan_running = True
+        self._set_auto_scan_busy(True)
+        self.log(f"التسجيل التلقائي: جارٍ فحص المجلد {folder} ...")
+        self._submit_auto_task({
+            "kind": "manual_scan",
+            "folder": folder,
+            "user": dict(user),
+        })
+
+    # ---------- خيط الفحص الخلفي (اتصال قاعدة واحد + فهرس ملفات في الذاكرة) ----------
+    def _current_db_path(self) -> str:
+        try:
+            return str(self.db.db_path)
+        except Exception:
+            return str(getattr(self, "db_path", "") or "")
+
+    def _ensure_auto_scan_worker(self):
+        thread = getattr(self, "_auto_scan_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+        self._auto_scan_thread = threading.Thread(
+            target=self._auto_scan_loop, name="labsync-auto-scan", daemon=True
+        )
+        self._auto_scan_thread.start()
+
+    def _submit_auto_task(self, task: dict):
+        try:
+            self._ensure_auto_scan_worker()
+            self._auto_scan_queue.put(task)
+        except Exception as exc:
+            self._auto_scan_running = False
+            self._set_auto_scan_busy(False)
+            self.log(f"التسجيل التلقائي: تعذر بدء الفحص - {exc}")
+
+    def _set_auto_scan_busy(self, busy: bool):
+        btn = getattr(self, "auto_register_btn", None)
+        if btn is None:
+            return
+        try:
+            if busy:
+                btn.configure(state="disabled", text=T("جارٍ الفحص..."))
+            else:
+                btn.configure(state="normal", text=T("التسجيل التلقائي"))
+        except Exception:
+            pass
+
+    def _scan_folder_infos(self, folder: str) -> list:
+        """ملفات TXT مع الحجم ووقت التعديل في قراءة واحدة، الأحدث أولًا."""
+        infos = []
+        for entry in os.scandir(folder):
+            try:
+                if not entry.is_file() or not entry.name.lower().endswith(".txt"):
+                    continue
+                stat = entry.stat()
+            except OSError:
+                continue
+            infos.append((entry.path, int(stat.st_size), int(stat.st_mtime_ns)))
+        infos.sort(key=lambda item: item[2], reverse=True)
+        return infos
+
+    def _auto_scan_snapshot(self, db):
+        """سجلات اليوم فقط من الذاكرة ما دام وقت تعديل الملف لم يتغيّر.
+        البحث في اليوم الحالي فقط يمنع قراءة كل الأيام مع نمو البيانات."""
+        try:
+            mtime = os.path.getmtime(db.db_path)
+        except Exception:
+            mtime = None
+        today = datetime.now().strftime("%Y-%m-%d")
+        if (
+            mtime is not None
+            and mtime == getattr(self, "_auto_scan_db_mtime", None)
+            and getattr(self, "_auto_scan_records_date", None) == today
+            and getattr(self, "_auto_scan_records", None) is not None
+        ):
+            return mtime, self._auto_scan_records
+        records = db.search(date_from=today, order="newest")
+        self._auto_scan_db_mtime = mtime
+        self._auto_scan_records = records
+        self._auto_scan_records_date = today
+        return mtime, records
+
+    def _auto_scan_texts_for(self, infos: list) -> dict:
+        """نصوص الملفات المقروءة سابقًا: لا نعيد قراءة ملف لم يتغيّر حجمه/وقته.
+        الفهرس في الذاكرة فقط ويُمسح عند إغلاق البرنامج ثم يُعاد بناؤه عند الفتح."""
+        cache = self._auto_scan_texts
+        alive = {path for path, _size, _mtime in infos}
+        for path in [p for p in cache if p not in alive]:
+            cache.pop(path, None)
+        texts = {}
+        for path, size, mtime in infos:
+            cached = cache.get(path)
+            if cached is not None and cached[0] == size and cached[1] == mtime:
+                texts[path] = cached[2]
+                continue
+            try:
+                text = read_text_file(path)
+            except Exception:
+                cache.pop(path, None)
+                continue
+            cache[path] = (size, mtime, text)
+            texts[path] = text
+        return texts
+
+    def _auto_scan_loop(self):
+        """خيط واحد طوال الجلسة: يعيد استخدام اتصال القاعدة بدل فتحه كل دورة."""
+        db = None
+        try:
+            while True:
+                task = self._auto_scan_queue.get()
+                if task is None:
+                    break
+                kind = str(task.get("kind") or "")
+                try:
+                    current_path = self._current_db_path()
+                    if db is None or str(getattr(db, "db_path", "")) != current_path:
+                        if db is not None:
+                            try:
+                                db.close()
+                            except Exception:
+                                pass
+                        # قاعدة مختلفة: لا نستخدم أي ذاكرة من القاعدة السابقة
+                        self._auto_scan_db_mtime = None
+                        self._auto_scan_records = None
+                        self._auto_scan_records_date = None
+                        self._auto_scan_signature = None
+                        db = LabDatabase(current_path)
+                    if kind == "manual_scan":
+                        self._auto_scan_manual_step(task, db)
+                    elif kind == "manual_apply":
+                        self._auto_scan_apply_step(task, db)
+                    elif kind == "periodic":
+                        self._auto_scan_periodic_step(task, db)
+                except Exception as exc:
+                    self._post_auto_result({"kind": kind, "error": str(exc)})
+        finally:
+            if db is not None:
+                try:
+                    db.close()
+                except Exception:
+                    pass
+            self._auto_scan_thread = None
+
+    def _auto_scan_manual_step(self, task: dict, db):
+        folder = str(task.get("folder") or "")
+        user = task.get("user") or {}
+        try:
+            infos = self._scan_folder_infos(folder)
+        except OSError as exc:
+            self._post_auto_result({
+                "kind": "manual_scan",
+                "error": f"تعذر قراءة المجلد:\n{exc}",
+            })
+            return
+        if not infos:
+            self._post_auto_result({"kind": "manual_scan", "no_files": True})
+            return
+        try:
+            _mtime, records = self._auto_scan_snapshot(db)
+            texts = self._auto_scan_texts_for(infos)
+            plans, skipped, info = self._build_auto_register_plans(
+                [path for path, _size, _mtime in infos],
+                db=db, records=records, texts=texts,
+            )
+        except Exception as exc:
+            self._post_auto_result({
+                "kind": "manual_scan",
+                "error": f"تعذر قراءة سجلات المرضى:\n{exc}",
+            })
+            return
+        self._post_auto_result({
+            "kind": "manual_scan",
+            "plans": plans,
+            "skipped": skipped,
+            "info": info,
+            "files": len(infos),
+            "folder": folder,
+            "user": user,
+        })
+
+    def _auto_scan_apply_step(self, task: dict, db):
+        plans = task.get("plans") or []
+        user = task.get("user") or {}
+        try:
+            saved, errors, updated_ids = db.auto_register_reports(
+                plans, str(user.get("username") or "")
+            )
+        except Exception as exc:
+            self._post_auto_result({"kind": "manual_apply", "error": str(exc)})
+            return
+        # بعد الكتابة نُبطل الذاكرة المؤقتة ليعاد بناء الخطط في الدورة القادمة
+        self._auto_scan_signature = None
+        self._auto_scan_db_mtime = None
+        self._auto_scan_records = None
+        self._auto_scan_records_date = None
+        self._post_auto_result({
+            "kind": "manual_apply",
+            "saved": saved,
+            "errors": errors,
+            "updated_ids": updated_ids,
+            "plans": len(plans),
+            "skipped": task.get("skipped") or [],
+        })
+
+    def _auto_scan_periodic_step(self, task: dict, db):
+        folder = str(task.get("folder") or "")
+        user = task.get("user") or {}
+        try:
+            infos = self._scan_folder_infos(folder)
+            db_mtime, records = self._auto_scan_snapshot(db)
+        except OSError as exc:
+            self._post_auto_result({"kind": "periodic", "error": f"تعذر قراءة المجلد {folder} - {exc}"})
+            return
+        # التاريخ ضمن البصمة: عند منتصف الليل يُعاد الفحص لطلبات اليوم الجديد
+        signature = (db_mtime, datetime.now().strftime("%Y-%m-%d"), tuple(infos))
+        if signature == getattr(self, "_auto_scan_signature", None):
+            self._post_auto_result({"kind": "periodic", "unchanged": True})
+            return
+        if not infos:
+            self._auto_scan_signature = signature
+            self._post_auto_result({"kind": "periodic", "no_files": True})
+            return
+        try:
+            texts = self._auto_scan_texts_for(infos)
+            plans, skipped, info = self._build_auto_register_plans(
+                [path for path, _size, _mtime in infos],
+                db=db, records=records, texts=texts,
+            )
+        except Exception as exc:
+            self._post_auto_result({"kind": "periodic", "error": str(exc)})
+            return
+        saved, errors, updated_ids = 0, [], []
+        if plans:
+            saved, errors, updated_ids = db.auto_register_reports(
+                plans, str(user.get("username") or "")
+            )
+        if saved or errors:
+            # تغيّرت القاعدة: نُعيد بناء الذاكرة في الدورة القادمة
+            self._auto_scan_signature = None
+            self._auto_scan_db_mtime = None
+            self._auto_scan_records = None
+            self._auto_scan_records_date = None
+        else:
+            self._auto_scan_signature = signature
+        self._post_auto_result({
+            "kind": "periodic",
+            "saved": saved,
+            "errors": errors,
+            "updated_ids": updated_ids,
+            "skipped": skipped,
+            "info": info,
+            "files": len(infos),
+            "plans": len(plans),
+        })
+
+    def _post_auto_result(self, result: dict):
+        try:
+            self.after(0, lambda: self._on_auto_scan_result(result))
+        except Exception:
+            self._auto_scan_running = False
+
+    def _on_auto_scan_result(self, result: dict):
+        kind = str(result.get("kind") or "")
+        try:
+            if kind == "periodic":
+                self._finish_auto_scan(result)
+            elif kind == "manual_scan":
+                self._on_manual_scan_built(result)
+            elif kind == "manual_apply":
+                self._on_manual_scan_applied(result)
+        except Exception:
+            # لا نُبقي الزر معطّلًا أو الفحص معلّقًا إذا فشل عرض النتيجة
+            self._end_manual_scan()
+            LOGGER.exception("Auto-register result handler failed")
+
+    def _end_manual_scan(self):
+        self._auto_scan_running = False
+        self._set_auto_scan_busy(False)
+
+    def _on_manual_scan_built(self, result: dict):
+        # نُبقي _auto_scan_running=True حتى ينتهي التأكيد أو الحفظ،
+        # حتى لا تبدأ دورة دورية أثناء نافذة التأكيد.
+        if getattr(self, "_closing", False):
+            self._end_manual_scan()
+            return
+        error = result.get("error")
+        if error:
+            messagebox.showerror(T("خطأ"), T(str(error)), parent=self)
+            self._end_manual_scan()
+            return
+        if result.get("no_files"):
+            messagebox.showinfo(
+                T("التسجيل التلقائي"),
+                T("لا توجد ملفات TXT في المجلد المحدد."),
+                parent=self,
+            )
+            self._end_manual_scan()
+            return
+        info = str(result.get("info") or "")
+        if info == "no_pending":
+            messagebox.showinfo(
+                T("التسجيل التلقائي"),
+                T("لا توجد طلبات مسجلة اليوم بدون نتائج لمطابقتها."),
+                parent=self,
+            )
+            self._end_manual_scan()
+            return
+        if info == "no_valid_numbers":
+            messagebox.showinfo(
+                T("التسجيل التلقائي"),
+                T("لا توجد طلبات معلقة تحتوي رقم مريض أو رقم معمل صالحًا للمطابقة."),
+                parent=self,
+            )
+            self._end_manual_scan()
+            return
+
+        plans = result.get("plans") or []
+        skipped = result.get("skipped") or []
+        if not plans:
+            details = "\n".join(f"- {name}: {reason}" for name, reason in skipped[:8])
+            if len(skipped) > 8:
+                details += f"\n... و{len(skipped) - 8} ملفات أخرى."
+            self.log(f"التسجيل التلقائي: لا يوجد ما يُحفظ (تم تخطي {len(skipped)} ملفًا).")
+            for name, reason in skipped[:3]:
+                self.log(f"  - {name}: {reason}")
+            messagebox.showinfo(
+                T("التسجيل التلقائي"),
+                T("لم يتم العثور على أي ملف يمكن تسجيله تلقائيًا.") + (f"\n\n{details}" if details else ""),
+                parent=self,
+            )
+            self._end_manual_scan()
+            return
+
+        preview = "\n".join(
+            f"- {plan['file']} ← {plan['match_display']} ({plan['patient_name'] or '-'}) "
+            f"— {plan['template'] or 'بدون قالب'} — {plan['count']} تحليل"
+            for plan in plans[:10]
+        )
+        if len(plans) > 10:
+            preview += f"\n... و{len(plans) - 10} ملفات أخرى."
+        extra = f"\n\nتم تخطي {len(skipped)} ملفًا." if skipped else ""
+        if not messagebox.askyesno(
+            T("التسجيل التلقائي"),
+            T(f"سيتم حفظ نتائج {len(plans)} سجلًا في قاعدة البيانات:\n\n{preview}{extra}\n\nهل تريد المتابعة؟"),
+            parent=self,
+        ):
+            self.log("تم إلغاء التسجيل التلقائي قبل الحفظ.")
+            self._end_manual_scan()
+            return
+
+        self._set_auto_scan_busy(True)
+        self._submit_auto_task({
+            "kind": "manual_apply",
+            "plans": plans,
+            "user": result.get("user") or {},
+            "folder": result.get("folder") or "",
+            "skipped": skipped,
+        })
+
+    def _on_manual_scan_applied(self, result: dict):
+        self._auto_scan_running = False
+        self._set_auto_scan_busy(False)
+        if getattr(self, "_closing", False):
+            return
+        error = result.get("error")
+        if error:
+            messagebox.showerror(T("خطأ"), T(str(error)), parent=self)
+            return
+        saved = int(result.get("saved") or 0)
+        errors = result.get("errors") or []
+        skipped = result.get("skipped") or []
+        plans_count = int(result.get("plans") or 0)
+        self._invalidate_auto_caches(result.get("updated_ids") or [])
+        self._refresh_auto_log_window()
+        self.log(
+            f"التسجيل التلقائي: حُفظت نتائج {saved} من {plans_count} خطة، "
+            f"وتُخطي {len(skipped)} ملفًا."
+        )
+        for name, message in errors[:3]:
+            self.log(f"  ! {name}: {message}")
+        summary = f"تم حفظ نتائج {saved} سجلًا تلقائيًا."
+        if skipped:
+            summary += f"\nتم تخطي {len(skipped)} ملفًا."
+        if errors:
+            summary += "\n\nأخطاء:\n" + "\n".join(
+                f"{name}: {message}" for name, message in errors[:5]
+            )
+        messagebox.showinfo(T("التسجيل التلقائي"), T(summary), parent=self)
+
+    def _invalidate_auto_caches(self, report_ids):
+        """كتابة التسجيل التلقائي تتم من خيط آخر: نُبطل ذاكرة اتصال الواجهة."""
+        try:
+            self.db.invalidate_report_caches(report_ids or None)
+        except Exception:
+            pass
+        try:
+            win = getattr(self, "_patient_win", None)
+            if win is not None and win.winfo_exists():
+                win.refresh()
+        except Exception:
+            pass
+
+    def _refresh_auto_log_window(self):
+        if self._log_win_alive():
+            try:
+                self._log_win.refresh()
+            except Exception:
+                pass
+
+    def _build_auto_register_plans(self, files: list, db=None, records=None, texts=None):
+        """حساب خطط المطابقة دون أي نوافذ (تصلح للتشغيل اليدوي والدوري).
+        records: نتيجة db.search محفوظة مسبقًا (لتفادي قراءة القاعدة كل دورة).
+        texts: نصوص الملفات المقروءة مسبقًا (لتفادي إعادة قراءة الملفات غير المتغيرة).
+        يرجع (plans, skipped, info) حيث info = '' أو 'no_pending' أو 'no_valid_numbers'."""
+        db = db or self.db
+        if records is None:
+            try:
+                # اليوم الحالي فقط: الطلبات القديمة بلا نتائج لا تُفحص كل مرة
+                records = db.search(
+                    date_from=datetime.now().strftime("%Y-%m-%d"), order="newest"
+                )
+            except Exception as exc:
+                raise RuntimeError(f"تعذر قراءة سجلات المرضى: {exc}") from exc
+        pending = self._pending_orders_for_auto_register(records)
+        completed_by_patient, completed_by_lab = self._completed_index(
+            [rec for rec in records if rec.get("has_results")]
+        )
+        if not pending:
+            return [], [], "no_pending"
+
+        pending_by_patient: dict = {}
+        pending_by_lab: dict = {}
+        patient_display: dict = {}
+        lab_display: dict = {}
+        for rec in pending:
+            raw_patient = str(rec.get("patient_no") or "").strip()
+            pkey = self._clean_patient_key(raw_patient)
+            if pkey:
+                pending_by_patient.setdefault(pkey, []).append(rec)
+                patient_display.setdefault(pkey, raw_patient)
+            raw_lab = str(rec.get("lab_no") or "").strip()
+            lkey = self._clean_patient_key(raw_lab)
+            if lkey:
+                pending_by_lab.setdefault(lkey, []).append(rec)
+                lab_display.setdefault(lkey, raw_lab)
+        if not pending_by_patient and not pending_by_lab:
+            return [], [], "no_valid_numbers"
+
+        known_patient = set(pending_by_patient)
+        known_lab = set(pending_by_lab)
+        plans, skipped, claimed = [], [], set()
+        planned_keys = set()
+        for path in files:
+            filename = os.path.basename(path)
+            if texts is not None and path in texts:
+                text = texts[path]
+            else:
+                try:
+                    text = read_text_file(path)
+                except Exception as exc:
+                    skipped.append((filename, f"تعذر قراءة الملف: {exc}"))
+                    continue
+
+            # القيم الصريحة داخل الملف (لإضافتها للحقل الفارغ في السجل بعد المطابقة)
+            file_patient_no = self._first_labeled_value(text, AUTO_PATIENT_NO_RE)
+            case_no = self._first_labeled_value(text, AUTO_CASE_NO_RE)
+            file_lab_no = self._first_labeled_value(text, AUTO_LAB_NO_RE) or case_no
+            patient_key = self._auto_match_key(text, path, known_patient, AUTO_PATIENT_NO_RE)
+            lab_key = None
+            if case_no:
+                # رقم «الحالة» الرقمي (CBC) أولًا، ثم رقم المعمل الصريح/اسم الملف
+                lab_key = self._auto_match_key(text, path, known_lab, AUTO_CASE_NO_RE)
+            if not lab_key:
+                lab_key = self._auto_match_key(text, path, known_lab, AUTO_LAB_NO_RE)
+
+            matched_records, matched_labels = [], []
+            if patient_key or lab_key:
+                # مطابقة بأيٍّ من الرقمين: لا يُشترط أن يشير رقم المريض ورقم المعمل
+                # إلى نفس الطلب؛ يكفي أن تتوافق قيمة موجودة في أحدهما.
+                by_id: dict = {}
+                if patient_key:
+                    for rec in pending_by_patient[patient_key]:
+                        by_id.setdefault(int(rec.get("id") or 0), rec)
+                    matched_labels.append("رقم المريض")
+                if lab_key:
+                    for rec in pending_by_lab[lab_key]:
+                        by_id.setdefault(int(rec.get("id") or 0), rec)
+                    if "رقم المعمل" not in matched_labels:
+                        matched_labels.append("رقم المعمل")
+                matched_records = [
+                    rec for report_id, rec in by_id.items() if report_id
+                ]
+            else:
+                # لا يوجد طلب معلق مطابق: هل الرقم يخص نتيجة سبق حفظها؟ إذًا يُتجاهل الملف
+                stem = os.path.splitext(filename)[0]
+                patient_values = [file_patient_no] if file_patient_no else [stem]
+                lab_values = [file_lab_no] if file_lab_no else []
+                previous = (
+                    self._lookup_completed(completed_by_patient, patient_values)
+                    + self._lookup_completed(completed_by_lab, lab_values)
+                )
+                if previous:
+                    reason = (
+                        "توجد نتيجة مسبقة محفوظة لنفس رقم المريض أو رقم المعمل "
+                        f"(سجل رقم {int(previous[0].get('id') or 0)}) — تم تجاهل الإضافة"
+                    )
+                else:
+                    found = []
+                    if file_patient_no:
+                        found.append(f"رقم المريض: {file_patient_no}")
+                    if file_lab_no:
+                        found.append(f"رقم المعمل: {file_lab_no}")
+                    extracted = "، ".join(found) if found else "لا يوجد رقم داخل الملف"
+                    reason = f"لم يُعثر على طلب مطابق ({extracted})"
+                skipped.append((filename, reason))
+                continue
+
+            match_display = " + ".join(
+                f"{label}: {value}"
+                for label, value in (
+                    ("رقم المريض", patient_display.get(patient_key, patient_key)),
+                    ("رقم المعمل", lab_display.get(lab_key, lab_key)),
+                )
+                if value
+            )
+
+            candidates = []
+            all_names = {}
+            seen_ids = set()
+            for rec in matched_records:
+                rid = int(rec.get("id") or 0)
+                if not rid or rid in seen_ids:
+                    continue
+                seen_ids.add(rid)
+                # النتيجة السابقة لا تمنع الطلب الآن؛ تُستخدم فقط لرفض نفس القيم تمامًا
+                # حتى تُقبل عينة جديدة لنفس المريض والقالب.
+                prev_label, prev_rec = self._previous_result_for(
+                    rec, patient_key, lab_key, file_lab_no,
+                    completed_by_patient, completed_by_lab,
+                )
+                full = db.get_report(rid)
+                if not full:
+                    continue
+                rows = [
+                    tuple((list(row) + ["", "", "", "", ""])[:5])
+                    for row in (full.get("rows") or [])
+                ]
+                candidates.append((rec, full, rows, prev_label, prev_rec))
+                for row in rows:
+                    name = str(row[0] or "").strip()
+                    if name:
+                        all_names.setdefault(canon(name), name)
+            if not candidates:
+                skipped.append((filename, "تعذر قراءة السجل المحفوظ"))
+                continue
+
+            try:
+                results, _raw, _boxes, _starred, _sources, _confs = run_ocr_for_tests(
+                    path, list(all_names.values()), auto_rotate=False, max_attempts=1
+                )
+            except Exception as exc:
+                skipped.append((filename, f"تعذر استخراج النتائج: {exc}"))
+                continue
+
+            scored = []
+            duplicates = []
+            for rec, full, rows, prev_label, prev_rec in candidates:
+                new_rows, matched, file_values = [], 0, {}
+                for name, value, ref, unit, price in rows:
+                    got = str(results.get(name, "") or "").strip()
+                    if got:
+                        got = truncate_decimals(got)
+                        file_values[name] = got
+                        new_rows.append((name, got, ref, unit, price))
+                        matched += 1
+                    else:
+                        new_rows.append((name, value, ref, unit, price))
+                if prev_label and prev_rec:
+                    done_full = db.get_report(int(prev_rec.get("id") or 0)) or {}
+                    if self._same_registered_values(
+                        file_values, done_full.get("rows") or []
+                    ):
+                        duplicates.append((rec, prev_label, prev_rec))
+                        continue
+                ratio = (matched / len(rows)) if rows else 0.0
+                scored.append((matched, ratio, rec, full, new_rows))
+            if not scored:
+                if duplicates:
+                    rec, label, done = duplicates[0]
+                    skipped.append((
+                        filename,
+                        "نفس النتيجة محفوظة مسبقًا لنفس "
+                        f"{label} (سجل رقم {int(done.get('id') or 0)}) "
+                        "— تم تجاهل التكرار",
+                    ))
+                else:
+                    skipped.append((filename, "تعذر قراءة السجل المحفوظ"))
+                continue
+            scored.sort(
+                key=lambda item: (
+                    item[0], round(item[1], 4), int(item[2].get("id") or 0)
+                ),
+                reverse=True,
+            )
+            best = scored[0]
+            if best[0] <= 0:
+                reason = (
+                    "لم تُعثر على نتائج مطابقة لتحاليل الطلب "
+                    f"{int(best[2].get('id') or 0)} "
+                    f"({str(best[2].get('template') or 'بدون قالب')})"
+                )
+                if duplicates:
+                    reason += (
+                        f"؛ وتوجد نتيجة سابقة مطابقة (سجل رقم "
+                        f"{int(duplicates[0][2].get('id') or 0)})"
+                    )
+                skipped.append((filename, reason))
+                continue
+            if len(scored) > 1:
+                second = scored[1]
+                if (second[0], round(second[1], 4)) == (best[0], round(best[1], 4)):
+                    skipped.append((filename, "أكثر من طلب مطابق بنفس الدرجة"))
+                    continue
+
+            report_id = int(best[2].get("id") or 0)
+            if report_id in claimed:
+                skipped.append((filename, "تمت معالجة هذا الطلب من ملف آخر"))
+                continue
+            # منع إضافة نفس النتيجة أكثر من مرة في نفس التشغيل (سجلات مكررة لنفس الرقم والقالب)
+            identity_value = self._clean_patient_key(
+                best[2].get("lab_no") or lab_key
+                or best[2].get("patient_no") or patient_key
+            )
+            identity = (identity_value, str(best[2].get("template") or "").strip())
+            if identity_value and identity in planned_keys:
+                skipped.append((
+                    filename,
+                    "توجد نتيجة مسبقة محفوظة لنفس الرقم والقالب — تم تجاهل الإضافة",
+                ))
+                continue
+            claimed.add(report_id)
+            if identity_value:
+                planned_keys.add(identity)
+
+            # «أضف رقم المريض أو رقم المعمل أيهما موجود»: نُكمل الحقل الفارغ فقط
+            # حتى لا نغيّر هوية سجل مسجّل مسبقًا.
+            patient_data = dict(best[3].get("patient") or {})
+            if file_patient_no and not str(patient_data.get("patient_no") or "").strip():
+                patient_data["patient_no"] = file_patient_no
+            if file_lab_no and not str(patient_data.get("lab_no") or "").strip():
+                patient_data["lab_no"] = file_lab_no
+
+            plans.append({
+                "file": filename,
+                "path": path,
+                "report_id": report_id,
+                "matched_by": " + ".join(matched_labels),
+                "match_display": match_display,
+                "patient_no": str(best[2].get("patient_no") or ""),
+                "lab_no": str(best[2].get("lab_no") or ""),
+                "patient_name": str(best[2].get("patient_name") or ""),
+                "template": str(best[2].get("template") or ""),
+                "patient": patient_data,
+                "rows": best[4],
+                "count": best[0],
+            })
+
+        return plans, skipped, ""
+
+    # ---------- الحفظ التلقائي الدوري كل 5 دقائق ----------
+    def _schedule_auto_scan(self, delay_ms: int = AUTO_SCAN_INTERVAL_MS):
+        """جدولة البحث الدوري في مجلد التسجيل التلقائي."""
+        if getattr(self, "_auto_scan_job", None) is not None:
+            try:
+                self.after_cancel(self._auto_scan_job)
+            except Exception:
+                pass
+        self._auto_scan_job = None
+        try:
+            self._auto_scan_job = self.after(delay_ms, self._auto_scan_tick)
+        except Exception:
+            self._auto_scan_job = None
+
+    def _auto_scan_tick(self):
+        self._auto_scan_job = None
+        try:
+            self._run_periodic_auto_register()
+        finally:
+            if not getattr(self, "_closing", False):
+                self._schedule_auto_scan(AUTO_SCAN_INTERVAL_MS)
+
+    def _run_periodic_auto_register(self):
+        """فحص مجلد النتائج في الخلفية: يسجّل ما يطابق طلبًا معلقًا ويتجاهل الباقي."""
+        if getattr(self, "_closing", False):
+            return
+        user = self.current_user or {}
+        if (user.get("role") or "").lower() != "admin":
+            return
+        folder = str(getattr(self, "auto_register_folder", "") or "").strip()
+        if not folder or not os.path.isdir(folder):
+            return
+        if getattr(self, "_auto_scan_running", False) or getattr(self, "_extracting", False):
+            return
+        self._auto_scan_running = True
+        self._submit_auto_task({
+            "kind": "periodic",
+            "folder": folder,
+            "user": dict(user),
+        })
+
+    def _finish_auto_scan(self, result: dict):
+        """إنهاء دورة الفحص الدوري: ملخص واحد بدل سطر لكل ملف."""
+        self._auto_scan_running = False
+        self._set_auto_scan_busy(False)
+        if getattr(self, "_closing", False):
+            return
+        if result.get("unchanged") or result.get("no_files"):
+            return
+        error = result.get("error")
+        if error:
+            self.log(f"البحث التلقائي الدوري: {error}")
+            return
+        saved = int(result.get("saved") or 0)
+        errors = result.get("errors") or []
+        skipped = result.get("skipped") or []
+        files = int(result.get("files") or 0)
+        self._invalidate_auto_caches(result.get("updated_ids") or [])
+        if not (saved or errors or skipped):
+            return
+        summary = f"البحث التلقائي الدوري: فحص {files} ملفًا، وحُفظت نتائج {saved} سجلًا"
+        if skipped:
+            summary += f"، وتُخطي {len(skipped)} ملفًا"
+        if errors:
+            summary += f"، وفشل {len(errors)}"
+        self.log(summary + ".")
+        for name, reason in skipped[:3]:
+            self.log(f"  - {name}: {reason}")
+        if len(skipped) > 3:
+            self.log(f"  ... و{len(skipped) - 3} ملفات أخرى؛ تُعاد المحاولة عند تغيّرها.")
+        for name, message in errors[:3]:
+            self.log(f"  ! {name}: {message}")
+        self._refresh_auto_log_window()
 
     # ---------- صفحة الجودة: ضبط جودة الأجهزة ----------
     def _quality_log_path(self) -> str:
@@ -5686,6 +7229,8 @@ class CBCApp(ctk.CTk):
 
         # مسح الصورة المختارة وإغلاق نافذة استعراضها
         self.selected_image_path.set("")
+        # إعادة إظهار مجلد التسجيل التلقائي المحفوظ إن وُجد
+        self._show_auto_register_folder()
         if self._image_window_alive():
             self._img_win.destroy()
         self._img_win = None
@@ -6063,25 +7608,6 @@ class CBCApp(ctk.CTk):
         ).pack(side="right", padx=2, pady=2)
 
         self.test_items.append(item)
-
-    def on_add_test_clicked(self):
-        raw_names = self.new_test_entry.get().strip()
-        if not raw_names:
-            return
-        ref_val = limit_ref_decimals(self.new_ref_entry.get().strip())
-        unit_val = self.new_unit_entry.get().strip()
-        price_val = limit_decimals(self.new_price_entry.get().strip())
-
-        for part in [p.strip() for p in re.split(r"[,،\n]+", raw_names) if p.strip()]:
-            self._append_test_item(name=part, ref_val=ref_val, unit_val=unit_val,
-                                   result_val=self._lookup_result(part, ref_val),
-                                   price_val=price_val)
-
-        self._render_all_rows_in_order()
-        self.new_test_entry.delete(0, "end")
-        self.new_ref_entry.delete(0, "end")
-        self.new_unit_entry.delete(0, "end")
-        self.new_price_entry.delete(0, "end")
 
     def _move_item(self, item: dict, delta: int):
         """نقل صف التحليل للأعلى/الأسفل مع الحفاظ على القيم والعمود الذي كان عليه التركيز."""
@@ -6512,11 +8038,9 @@ class CBCApp(ctk.CTk):
         chosen = str(template or "").strip()
         gid = None
         if chosen:
-            # القالب المحدد داخل نافذة سجل التحاليل له الأولوية
-            for candidate, tpl_name in self.order_group_names.items():
-                if canon(tpl_name) == canon(chosen):
-                    gid = candidate
-                    break
+            # القالب المحدد داخل نافذة سجل التحاليل له الأولوية، ويُعاد استخدام
+            # مجموعته الموجودة بدل إنشاء مجموعة قالب مكررة بنفس الاسم.
+            gid = self._find_order_group_by_template(chosen)
             template = chosen
         else:
             gid = self._selected_order_group()
@@ -6525,13 +8049,8 @@ class CBCApp(ctk.CTk):
             except Exception:
                 template = ""
             template = template or self.current_template_name
-
-            # لا يوجد قالب محدد في الجدول: نستخدم مجموعة القالب الحالي إن وُجدت أو ننشئها
             if not gid:
-                for candidate, tpl_name in self.order_group_names.items():
-                    if canon(tpl_name) == canon(template):
-                        gid = candidate
-                        break
+                gid = self._find_order_group_by_template(template)
         if not gid:
             if not template:
                 return False
@@ -6684,15 +8203,25 @@ class CBCApp(ctk.CTk):
     # ---------- الاستخراج ----------
     def browse_image(self):
         file_path = filedialog.askopenfilename(
-            title="اختر صورة التقرير",
-            filetypes=[("Images", "*.jpg *.jpeg *.png *.bmp *.webp"), ("All files", "*.*")],
+            title="اختر صورة أو ملف تقرير",
+            filetypes=[
+                ("صور وملفات تقارير", "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff *.pdf *.txt"),
+                ("Images", "*.jpg *.jpeg *.png *.bmp *.webp *.tif *.tiff"),
+                ("PDF", "*.pdf"),
+                ("Text", "*.txt"),
+                ("All files", "*.*"),
+            ],
         )
         if file_path:
             self.selected_image_path.set(file_path)
             self.last_boxes, self.last_text, self.ocr_tried = [], "", set()
-            self.log(f"تم اختيار الصورة: {file_path}")
-            if self._image_window_alive():
+            self.log(f"تم اختيار الملف: {file_path}")
+            if self._image_window_alive() and self._is_image_file(file_path):
                 self._img_win.load(file_path)  # تحديث نافذة الاستعراض المفتوحة بالصورة الجديدة
+
+    @staticmethod
+    def _is_image_file(path: str) -> bool:
+        return os.path.splitext(str(path or "").lower())[1] in IMAGE_FILE_EXTS
 
     def _image_window_alive(self) -> bool:
         try:
@@ -6706,6 +8235,13 @@ class CBCApp(ctk.CTk):
         if not path or not os.path.exists(path):
             messagebox.showwarning(T("تنبيه"), T("يرجى اختيار ملف صورة صحيح أولاً."))
             return
+        if not self._is_image_file(path):
+            messagebox.showinfo(
+                T("استعراض الصورة"),
+                T("هذا الملف ليس صورة قابلة للعرض.\nملفات PDF/TXT تُستخرج مباشرة عند الضغط على زر الاستخراج."),
+                parent=self,
+            )
+            return
         if self._image_window_alive():
             self._img_win.load(path)
             self._img_win.deiconify()
@@ -6716,7 +8252,11 @@ class CBCApp(ctk.CTk):
     def start_extraction(self):
         img_path = self.selected_image_path.get().strip()
         if not img_path or not os.path.exists(img_path):
-            messagebox.showwarning(T("تنبيه"), T("يرجى اختيار ملف صورة صحيح أولاً."))
+            messagebox.showwarning(T("تنبيه"), T("يرجى اختيار ملف صورة أو PDF/TXT صحيح أولاً."))
+            return
+        if os.path.isdir(img_path):
+            # مسار مجلد = تشغيل التسجيل التلقائي للنتائج من ملفات TXT داخله
+            self.auto_register_from_folder(img_path)
             return
 
         test_names = [it["name_entry"].get().strip() for it in self.test_items if it["name_entry"].get().strip()]
@@ -6777,7 +8317,7 @@ class CBCApp(ctk.CTk):
                 res_entry = it["result_entry"]
                 res_entry.delete(0, "end")
                 val = fix_decimal(val, it["ref_entry"].get().strip(), t_name) if val else ""
-                shown = limit_decimals(format_value(val, t_name)) if val else ""
+                shown = truncate_decimals(val) if val else ""
                 if shown and not is_zero_value(shown):
                     res_entry.insert(0, shown)
 
@@ -6903,6 +8443,15 @@ class CBCApp(ctk.CTk):
     def _collect_patient_data(self) -> dict:
         """بيانات المريض الحالية في شكل قاموس (يُستخدم في الـ PDF والقاعدة)."""
         user = self.current_user or {}
+        # تاريخ ووقت الحفظ يظهر أعلى النتيجة: للسجل المفتوح تاريخه الأصلي،
+        # وللمعاينة قبل الحفظ وقت اللحظة الحالية.
+        record_created = ""
+        editing_id = getattr(self, "_editing_report_id", None)
+        if editing_id:
+            try:
+                record_created = str((self.db.get_report(editing_id) or {}).get("created_at") or "")
+            except Exception:
+                record_created = ""
         return {
             "patient_name": self.patient_name_entry.get().strip(),
             "patient_no": self.patient_no_entry.get().strip(),
@@ -6918,6 +8467,7 @@ class CBCApp(ctk.CTk):
             # تعليق النتيجة الحالية (يُحفظ مع السجل ويظهر أسفل النتيجة في PDF)
             "comment_title": str(getattr(self, "_comment_title", "") or "").strip(),
             "comment_note": str(getattr(self, "_comment_note", "") or "").strip(),
+            "created_at": record_created or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
     @staticmethod
@@ -7261,6 +8811,16 @@ class CBCApp(ctk.CTk):
             self.log("تم تسجيل الخروج.")
         if self._log_win_alive():
             self._log_win.refresh()
+        # بعد دخول المدير: فحص سريع للمجلد المحفوظ ثم العودة للدورة كل 5 دقائق
+        try:
+            if (
+                user
+                and (user.get("role") or "").lower() == "admin"
+                and getattr(self, "auto_register_folder", "")
+            ):
+                self._schedule_auto_scan(5000)
+        except Exception:
+            pass
         action = self._after_login
         self._after_login = None
         if user and callable(action):
@@ -7268,6 +8828,20 @@ class CBCApp(ctk.CTk):
                 self.after(200, action)
             except Exception:
                 pass
+
+    def _refresh_auto_register_button(self):
+        """إظهار زر التسجيل التلقائي للمدير فقط."""
+        btn = getattr(self, "auto_register_btn", None)
+        if btn is None:
+            return
+        try:
+            user = self.current_user or {}
+            if (user.get("role") or "").lower() == "admin":
+                btn.grid()
+            else:
+                btn.grid_remove()
+        except Exception:
+            pass
 
     def _refresh_user_indicator(self):
         user = self.current_user
@@ -7284,6 +8858,7 @@ class CBCApp(ctk.CTk):
                 self.logout_btn.pack_forget()
             except Exception:
                 pass
+        self._refresh_auto_register_button()
 
     def get_db_path(self) -> str:
         return str(getattr(self.db, "db_path", self.db_path) or self.db_path)
@@ -7393,13 +8968,121 @@ class CBCApp(ctk.CTk):
         self.apply_login(None)
         self.open_login(modal=True)
 
-    def _on_save_shortcut(self, _event=None):
-        """اختصار F10: حفظ النتائج من أي مكان في النافذة الرئيسية."""
-        self.save_results()
+    @staticmethod
+    def _text_starts_rtl(text: str) -> bool:
+        """هل اتجاه النص الأساسي من اليمين لليسار؟ (أول حرف قوي)."""
+        for ch in text:
+            code = ord(ch)
+            if (0x0590 <= code <= 0x05FF) or (0x0600 <= code <= 0x06FF) \
+                    or (0x0750 <= code <= 0x077F) or (0x08A0 <= code <= 0x08FF) \
+                    or (0xFB50 <= code <= 0xFDFF) or (0xFE70 <= code <= 0xFEFF):
+                return True
+            if ("A" <= ch <= "Z") or ("a" <= ch <= "z"):
+                return False
+        return False
+
+    @staticmethod
+    def _entry_text_block(widget, text):
+        """حدود كتلة النص بالبكسل (إحداثيات الخانة) من Tk نفسه.
+
+        Tk يعرض النص العربي من اليمين لليسار لكن خرائط bbox/index تبقى
+        بترتيب منطقي من اليسار؛ لذلك نحتاج حدود الكتلة لكي نعكس موضع النقر.
+        """
+        left = right = None
+        if len(text) > 512:
+            return None  # نصوص طويلة جدًا: نترك السلوك الافتراضي
+        for i in range(len(text)):
+            try:
+                box = widget.tk.call(widget._w, "bbox", i)
+            except Exception:
+                continue
+            if not box:
+                continue
+            try:
+                x, _y, w, _h = (int(v) for v in box)
+            except Exception:
+                continue
+            if left is None or x < left:
+                left = x
+            if right is None or x + w > right:
+                right = x + w
+        if left is None or right is None or right <= left:
+            return None
+        return left, right
+
+    def _on_arabic_double_click(self, event):
+        """تصحيح اختيار الكلمة العربية بالنقر المزدوج.
+
+        Tk يرسم النص العربي وفق الاتجاه الصحيح (يمين ← يسار) لكنه يحوّل
+        موضع النقر إلى فهرس منطقي كأن النص من اليسار، فتظهر الكلمة المجاورة
+        محددة. نعكس موضع النقر داخل كتلة النص ثم نختار الكلمة عنده.
+        """
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return None
+        try:
+            text = widget.get()
+        except Exception:
+            return None
+        if not text or not self._text_starts_rtl(text):
+            return None  # النص الإنجليزي أو المحايد يبقى لسلوك Tk الافتراضي
+        bounds = self._entry_text_block(widget, text)
+        if bounds is None:
+            return None
+        left, right = bounds
+        try:
+            inner_width = int(widget.winfo_width())
+        except Exception:
+            inner_width = 0
+        # نص أطول من الخانة (سيُمرَّر أفقيًا): نترك السلوك الافتراضي بدل اختيار خاطئ
+        if inner_width and (right - left) > inner_width - 2:
+            return None
+        try:
+            x = max(left, min(int(event.x), right - 1))
+            idx = int(widget.index("@%d" % (left + right - x)))
+        except Exception:
+            return None
+        idx = max(0, min(len(text), idx))
+        # إن وقع النقر على مسافة بين كلمتين ننتقل لأقرب كلمة بدل ترك اختيار Tk المعكوس
+        if idx < len(text) and text[idx].isspace():
+            nxt = idx
+            while nxt < len(text) and text[nxt].isspace():
+                nxt += 1
+            if nxt < len(text):
+                idx = nxt
+            else:
+                prev = idx
+                while prev >= 0 and text[prev].isspace():
+                    prev -= 1
+                if prev < 0:
+                    return None
+                idx = prev
+        start = idx
+        while start > 0 and not text[start - 1].isspace():
+            start -= 1
+        end = idx
+        while end < len(text) and not text[end].isspace():
+            end += 1
+        if start == end:
+            return None
+        try:
+            widget.selection_range(start, end)
+            widget.icursor(end)
+        except Exception:
+            return None
         return "break"
 
-    def save_results(self):
-        """حفظ بيانات المريض والنتائج الحالية في قاعدة بيانات SQLite."""
+    def _on_save_shortcut(self, _event=None):
+        """اختصار F10: حفظ النتائج من أي مكان في النافذة الرئيسية كـ«مسجلة»."""
+        self.save_results(register=True)
+        return "break"
+
+    def save_results(self, register: bool = False):
+        """حفظ بيانات المريض والنتائج الحالية في قاعدة بيانات SQLite.
+
+        register=True (مفتاح F10): تُسجَّل النتيجة فورًا فتصبح «مسجلة».
+        register=False (زر الحفظ): تصبح «غير مطبوعة» حتى تُحفظ بـF10 لاحقًا.
+        """
         if not self.current_user:
             if messagebox.askyesno(
                 T("تسجيل الدخول"),
@@ -7496,6 +9179,18 @@ class CBCApp(ctk.CTk):
             self.log(f"فشل {action} النتائج في قاعدة البيانات: {exc}")
             messagebox.showerror(T("خطأ"), T(f"تعذر {action} النتائج:\n{exc}"))
             return
+
+        # F10 = «مسجلة» دائمًا (سجل جديد أو تعديل)، وزر الحفظ وحده يجعلها «غير مطبوعة».
+        if register:
+            try:
+                self.db.log_audit(
+                    "register", int(report_id),
+                    (self.current_user or {}).get("username", ""),
+                    "حفظ بمفتاح F10 كنتيجة مسجلة: "
+                    + (patient.get("patient_name") or patient.get("patient_no") or "-"),
+                )
+            except Exception as exc:
+                self.log(f"تعذر تسجيل النتيجة كمسجلة في سجل التدقيق: {exc}")
 
         label = patient["patient_name"] or patient["patient_no"] or patient["lab_no"] or f"#{report_id}"
         operator = patient["operator_name"] or "-"
@@ -7659,6 +9354,30 @@ class CBCApp(ctk.CTk):
             except Exception:
                 pass
             self._backup_job = None
+        if getattr(self, "_auto_scan_job", None) is not None:
+            try:
+                self.after_cancel(self._auto_scan_job)
+            except Exception:
+                pass
+            self._auto_scan_job = None
+        # إيقاف خيط الفحص التلقائي ومسح فهرس الملفات من الذاكرة:
+        # لا يُحفظ الفهرس على القرص، بل يُعاد بناؤه في التشغيل التالي.
+        try:
+            self._auto_scan_queue.put(None)
+        except Exception:
+            pass
+        self._auto_scan_texts = {}
+        self._auto_scan_signature = None
+        self._auto_scan_db_mtime = None
+        self._auto_scan_records = None
+        self._auto_scan_records_date = None
+        # مسح مسار التسجيل التلقائي عند إغلاق البرنامج:
+        # لا يُستعاد المجلد المحفوظ في التشغيل التالي.
+        try:
+            self.auto_register_folder = ""
+        except Exception:
+            pass
+        clear_auto_register_folder()
         self._autosave_current_template()
         for w in list(CHILD_WINDOWS):
             try:

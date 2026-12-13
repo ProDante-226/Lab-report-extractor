@@ -19,6 +19,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import threading
 
 # تأجيل تحميل المحرك الثقيل (EasyOCR + PyTorch + OpenCV) حتى أول عملية قراءة،
@@ -65,7 +66,7 @@ READER = None
 # ============================================================
 # OCR والاستخراج
 # ============================================================
-NUM_RE = re.compile(r"^[<>]?\d+(?:[.,]\d+)?$")
+NUM_RE = re.compile(r"^[<>+-]?\d+(?:[.,]\d+)?$")
 
 # رموز "لا توجد قيمة": نجوم (***) أو ما يشبهها في قراءة OCR (xxx / ×××)، أو NA / --
 STAR_TOKEN_RE = re.compile(r"^(?:[*×✱∗]+|[xX#]{2,})$")
@@ -328,7 +329,8 @@ def _tokenize(boxes: list[dict]) -> list[dict]:
                 spans = [(sx0, sx1)]
             for piece, (a, c) in zip(pieces, spans):
                 toks.append({"text": piece, "x0": a, "x1": c, "yc": b["yc"], "h": b["h"],
-                             "conf": float(b.get("conf", 0.0) or 0.0), "box": bi, "first": first})
+                             "conf": float(b.get("conf", 0.0) or 0.0), "box": bi, "first": first,
+                             "src": b.get("src", "")})
                 first = False
     return toks
 
@@ -453,7 +455,9 @@ def _read_value_after(toks: list[dict], ph: dict, page_w: float, integer_ok: boo
     max_gap = MAX_VALUE_GAP * page_w if page_w else float("inf")
     # الأسماء القصيرة جدًا (Na / K / pH) تُطابق كلمات "NA" كثيرة في الشاشة،
     # فنُقيد المسافة الأفقية حتى لا تُؤخذ قيمة من عمود آخر بعيد.
-    if len(canon(ph["raw"])) <= 2:
+    # ملفات TXT/PDF النصية أعمدةها متباعدة بمسافات عريضة مقصودة، فنستخدم المسافة العامة
+    # حتى لا يُرفض رقم الصف الصحيح (Na ← 128) بحجة أنه بعيد.
+    if len(canon(ph["raw"])) <= 2 and b.get("src") != "text":
         max_gap = min(max_gap, max(b["h"], 10) * 6.0)
     tol = max(b["h"], 10) * 0.9
     cands = [
@@ -711,6 +715,160 @@ def _merge_state(state: dict, name: str, val: str, blocked: bool, raw: str, conf
             state[name] = new
 
 
+# ------------------------------------------------------------------
+# ملفات نصية و PDF (بدون OCR إن كان الملف يحتوي نصًا مدمجًا)
+# ------------------------------------------------------------------
+def _read_text_file(path: str) -> str:
+    """قراءة ملف .txt بترميزات ويندوز الشائعة (UTF-8 / UTF-16 / العربية)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings = ("utf-16",)
+    elif raw.count(b"\x00") > len(raw) // 4:
+        # UTF-16 بلا BOM: بايتات ASCII يصاحبها صفر في كل خانة تقريبًا
+        encodings = ("utf-16-le", "utf-16-be", "utf-8-sig", "cp1256")
+    else:
+        encodings = ("utf-8-sig", "cp1256")
+    for enc in encodings:
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1", errors="replace")
+
+
+def read_text_file(path: str) -> str:
+    """واجهة عامة لقراءة TXT (تُستخدم في التسجيل التلقائي أيضًا)."""
+    return _read_text_file(path)
+
+
+def _text_boxes(text: str) -> list[dict]:
+    """تحويل نص خام إلى صناديق كلمات بإحداثيات تقديرية، ليعمل نفس منطق الاستخراج.
+
+    المسافة بين الكلمات في الملف النصي أعرض من المسافة داخل الصورة، حتى لا يُدمج رقم
+    النتيجة مع أول رقم في المدى المرجعي (250 150 - 450 ← 250.150). نص الملف دقيق ولا
+    يحتاج ترميم النقطة العشرية المفقودة كما في الصور.
+    """
+    boxes = []
+    line_h = 18.0
+    char_w = 8.0
+    space_w = char_w * 3.0
+    y = 10.0
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.expandtabs(4)
+        if not line.strip():
+            y += line_h
+            continue
+        # موضع أفقي لكل حرف: المسافات تأخذ عرضًا أكبر من الحروف
+        positions = []
+        x = 0.0
+        for ch in line:
+            positions.append(x)
+            x += space_w if ch.isspace() else char_w
+        for m in re.finditer(r"\S+", line):
+            start, end = m.start(), m.end()
+            boxes.append({
+                "text": m.group(),
+                "x0": positions[start],
+                "x1": positions[end - 1] + char_w,
+                "yc": y,
+                "h": line_h,
+                "conf": 1.0,
+                "src": "text",
+            })
+        y += line_h
+    return boxes
+
+
+def _pdf_boxes(path: str) -> list[dict]:
+    """قراءة PDF: النص المدمج إن وُجد، وإلا تحويل الصفحات إلى صور وقراءتها بـ OCR."""
+    try:
+        import pymupdf
+    except ImportError:  # نسخ PyMuPDF الأقدم تُعرّف الوحدة باسم fitz فقط
+        import fitz as pymupdf
+
+    doc = pymupdf.open(path)
+    try:
+        pages = list(doc)
+        if not pages:
+            return []
+
+        word_pages = [page.get_text("words") for page in pages]
+        total_chars = sum(len(str(w[4])) for words in word_pages for w in words)
+        if total_chars >= 20:
+            boxes = []
+            y_offset = 0.0
+            for page, words in zip(pages, word_pages):
+                for w in words:
+                    try:
+                        x0, y0, x1, y1 = float(w[0]), float(w[1]), float(w[2]), float(w[3])
+                        word = str(w[4]).strip()
+                    except (TypeError, ValueError, IndexError):
+                        continue
+                    if not word:
+                        continue
+                    boxes.append({
+                        "text": word,
+                        "x0": x0,
+                        "x1": x1,
+                        "yc": (y0 + y1) / 2 + y_offset,
+                        "h": max(y1 - y0, 8.0),
+                        "conf": 1.0,
+                    })
+                y_offset += float(page.rect.height) + 40.0
+            if boxes:
+                return boxes
+
+        # PDF مصوّر (سكانر): نرسم كل صفحة كصورة مؤقتة ثم نقرأها بنفس خط OCR
+        get_reader()
+        boxes = []
+        for page_idx, page in enumerate(pages):
+            fd, temp_path = tempfile.mkstemp(suffix=".png")
+            os.close(fd)
+            try:
+                pix = page.get_pixmap(dpi=200, colorspace=pymupdf.csRGB, alpha=False)
+                pix.save(temp_path)
+                processed = preprocess_image(temp_path)
+                page_boxes = ocr_boxes(processed)
+            finally:
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            offset = page_idx * 10000.0
+            for box in page_boxes:
+                item = dict(box)
+                item["yc"] = float(item.get("yc", 0.0)) + offset
+                boxes.append(item)
+        return boxes
+    finally:
+        doc.close()
+
+
+def _extract_results_from_boxes(boxes: list[dict], test_names: list[str]):
+    """استخراج كل التحاليل من صناديق نصية جاهزة (ملف txt/pdf) بنفس قواعد الصور."""
+    cand_keys = {n: {canon(c) for c in build_candidate_names(n)} for n in test_names}
+    others_map = {}
+    for n in test_names:
+        s = set()
+        for m, keys in cand_keys.items():
+            if m != n:
+                s |= keys
+        others_map[n] = s - cand_keys[n]
+
+    raw_text = boxes_to_text(boxes)
+    state: dict = {}
+    for name in test_names:
+        val, st, raw_tok, conf = extract_value(name, boxes, raw_text, others_map.get(name))
+        _merge_state(state, name, val, st, raw_tok, conf)
+
+    results = {n: state[n]["val"] for n in test_names}
+    starred = [n for n in test_names if state[n]["blocked"]]
+    sources = {n: state[n]["raw"] for n in test_names}
+    confs = {n: state[n]["conf"] for n in test_names}
+    return results, raw_text, boxes, starred, sources, confs
+
+
 def run_ocr_for_tests(image_path: str, test_names: list[str], auto_rotate: bool = True,
                       on_progress=None, max_attempts: int = 4, deskew=None):
     """محاولات متدرجة مع إبلاغ عن التقدم: on_progress(بداية، نهاية، نص المرحلة) بنسب من 0 إلى 1.
@@ -722,6 +880,18 @@ def run_ocr_for_tests(image_path: str, test_names: list[str], auto_rotate: bool 
     def progress(a, b, text):
         if on_progress:
             on_progress(a, b, text)
+
+    ext = os.path.splitext(str(image_path or "").lower())[1]
+    if ext in (".txt", ".pdf"):
+        progress(0.0, 0.15, "قراءة الملف...")
+        if ext == ".txt":
+            boxes = _text_boxes(_read_text_file(image_path))
+        else:
+            boxes = _pdf_boxes(image_path)
+        progress(0.15, 0.95, "تحليل النتائج...")
+        result = _extract_results_from_boxes(boxes, test_names)
+        progress(1.0, 1.0, "اكتمل الاستخراج")
+        return result
 
     progress(0.0, 0.10, "تحميل محرك القراءة...")
     get_reader()

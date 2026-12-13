@@ -55,6 +55,24 @@ def limit_decimals(text: str, places: int = 2) -> str:
     return out or "0"
 
 
+def truncate_decimals(text: str, places: int = 2) -> str:
+    """قصّ الرقم إلى منزلتين عشريتين كحد أقصى دون تقريب (9.589 -> 9.58)."""
+    clean = normalize_digits(str(text or "")).replace(",", ".").strip()
+    if not clean:
+        return ""
+    match = re.fullmatch(r"([+-]?)(\d*)(?:\.(\d*))?", clean)
+    if not match:
+        return clean
+    sign, whole, frac = match.group(1), match.group(2), match.group(3) or ""
+    if not whole and not frac:
+        return clean
+    whole = whole.lstrip("0") or "0"
+    if frac:
+        out = f"{sign}{whole}.{frac[:max(0, int(places))]}"
+        return out.rstrip("0").rstrip(".")
+    return f"{sign}{whole}"
+
+
 def normalize_ref(text: str) -> str:
     """يقبل المدى المرجعي أي قيمة؛ ويضبط تلقائيًا الصيغ الرقمية فقط (a - b)."""
     original = str(text or "").strip()
@@ -114,7 +132,7 @@ def format_value(raw_val: str, name: str = "", keep: bool = False) -> str:
 NO_DECIMALS = {"na", "cl"}
 # تحاليل تُعرض بمنزلتين عشريتين
 TWO_DECIMALS = {
-    "ph", "k", "ica", "nca", "tca",
+    "ph", "phtc", "k", "ica", "nca", "tca",
     "pct", "ig#",
     "neutrophils#", "lymphocytes#", "monocyte#", "eosinophils#", "basophils#",
     "neut#", "lymph#", "mono#", "eo#", "baso#",

@@ -60,7 +60,13 @@ rem ---------- build ----------
   --collect-all torch --collect-all torchvision ^
   --collect-all customtkinter --collect-all easyocr ^
   --collect-all arabic_reshaper --collect-all bidi ^
-  --collect-all cv2 --collect-all fitz ^
+  --collect-all cv2 --collect-all fitz --collect-all pymupdf ^
+  --exclude-module onnxruntime --exclude-module onnx ^
+  --exclude-module matplotlib --exclude-module pandas ^
+  --exclude-module IPython --exclude-module notebook ^
+  --exclude-module PyQt5 --exclude-module PyQt6 ^
+  --exclude-module PySide2 --exclude-module PySide6 ^
+  --exclude-module tensorboard --exclude-module tkinter.test ^
   --hidden-import win32timezone --hidden-import win32api --hidden-import win32print ^
   --hidden-import tests_library ^
   app.py
@@ -95,6 +101,19 @@ if exist logo.png copy /y logo.png dist\LabSync\ >nul
 if exist fonts xcopy /e /i /y /q fonts dist\LabSync\fonts >nul
 
 if not exist dist\LabSync\easyocr_models echo [NOTE] OCR models not bundled: the first run needs internet to download them.
+
+rem ---------- trim files used only for building, never at runtime (smaller package) ----------
+for %%R in ("dist\LabSync\_internal" "dist\LabSync") do (
+  if exist "%%~R\pymupdf\layout" rmdir /s /q "%%~R\pymupdf\layout" 2>nul
+  if exist "%%~R\pymupdf\mupdf-devel" rmdir /s /q "%%~R\pymupdf\mupdf-devel" 2>nul
+  if exist "%%~R\torch\include" rmdir /s /q "%%~R\torch\include" 2>nul
+  if exist "%%~R\torch\bin" rmdir /s /q "%%~R\torch\bin" 2>nul
+  if exist "%%~R\torch\onnx" rmdir /s /q "%%~R\torch\onnx" 2>nul
+  if exist "%%~R\torch\share" rmdir /s /q "%%~R\torch\share" 2>nul
+)
+del /s /q "dist\LabSync\*.pdb" >nul 2>nul
+del /s /q "dist\LabSync\*.lib" >nul 2>nul
+del /s /q "dist\LabSync\*.exp" >nul 2>nul
 
 rem ---------- portable ZIP package (ready to install/copy anywhere) ----------
 set "ZIP=LabSync-Portable.zip"
