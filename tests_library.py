@@ -183,9 +183,9 @@ TEMPLATE_TESTS = {
         'Thyroglobulin In Serum',
         'B2 Microglobulin In Urine',
         'Troponin Quantitative (Troponin I)',
-        'Vitamin B12 level'
+        'Vitamin B12 level',
         'PTH',
-        'D-Dimer'
+        'D-Dimer',
         'Anti Thyroglobulin Ab',
         'FSH in serum',
         'LH In Serum',

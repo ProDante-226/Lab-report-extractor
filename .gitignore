@@ -1,5 +1,6 @@
 .venv/
 build/
+.venv_build/
 dist/
 img/
 lab_results/
