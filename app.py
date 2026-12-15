@@ -154,7 +154,7 @@ DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
 APP_NAME = "LabSync"
-APP_VERSION = "1.3"
+APP_VERSION = "1.31"
 
 # ============================================================
 # سجل الأخطاء إلى ملف (مهم في نسخة exe بدون نافذة أوامر)
@@ -4715,6 +4715,7 @@ class CBCApp(ctk.CTk):
         self._after_login = None      # إجراء يُنفّذ بعد نجاح تسجيل الدخول
         self._log_win = None          # صفحة سجل البيانات المحفوظة
         self._library_win = None      # نافذة سجل التحاليل (مكتبة التحاليل)
+        self._barcode_win = None      # نافذة طباعة أكواد الباركود للطلب
         self._patient_win = None      # نافذة سجل المريض (من صفحة تسجيل النتائج)
         self._db_preview_path = None  # ملف PDF مؤقت لمعاينة سجل محفوظ
         self._editing_report_id = None  # رقم السجل الجاري تعديله (None = حفظ جديد)
@@ -4725,6 +4726,7 @@ class CBCApp(ctk.CTk):
         self.reg_entries: dict = {}
         self.order_group_names: dict = {}
         self._order_saved_ids: dict = {}  # iid مجموعة القالب -> رقم السجل المحفوظ
+        self._order_lab_codes: dict = {}  # iid مجموعة قالب/وحدة -> كود الباركود (رقم المعمل)
         self._order_seq = 0
         self._patient_source = "home"     # آخر صفحة كُتبت فيها بيانات المريض
         self._last_main_tab = None
@@ -5743,6 +5745,11 @@ class CBCApp(ctk.CTk):
             fg_color="#5A6268", hover_color="#43494F", font=F(12),
             command=self._clear_registration_order,
         ).pack(side="right", padx=4)
+        ctk.CTkButton(
+            actions, text=T("طباعة كود"), width=110, height=34,
+            fg_color="#B45309", hover_color="#8A3F07", font=F(12, True),
+            command=self.print_order_barcodes,
+        ).pack(side="right", padx=4)
 
         self._refresh_order_unit_combo()
 
@@ -6019,11 +6026,16 @@ class CBCApp(ctk.CTk):
                 continue
             self.order_group_names.pop(iid, None)
             self._order_saved_ids.pop(iid, None)
+            self._order_lab_codes.pop(iid, None)
             self.order_tree.delete(iid)
             removed += 1
-        # إزالة أي معرفات سجلات لمجموعات لم تعد موجودة
+        # إزالة أي معرفات سجلات/أكواد لمجموعات لم تعد موجودة
         self._order_saved_ids = {
             k: v for k, v in self._order_saved_ids.items()
+            if self.order_tree.exists(k)
+        }
+        self._order_lab_codes = {
+            k: v for k, v in self._order_lab_codes.items()
             if self.order_tree.exists(k)
         }
         # حذف رؤوس الوحدات/المجموعات التي فرغت من التحاليل
@@ -6035,6 +6047,7 @@ class CBCApp(ctk.CTk):
                 continue
             self.order_group_names.pop(gid, None)
             self._order_saved_ids.pop(gid, None)
+            self._order_lab_codes.pop(gid, None)
             try:
                 self.order_tree.delete(gid)
             except Exception:
@@ -6043,11 +6056,19 @@ class CBCApp(ctk.CTk):
 
     def _reset_registration_order(self, message: str = ""):
         """تفريغ جدول الطلب بالكامل مع مسح حالة الحفظ والمدخلات الجانبية."""
+        # إغلاق نافذة أكواد الباركود لأن الطلب لم يعد موجودًا
+        try:
+            if self._barcode_win is not None and self._barcode_win.winfo_exists():
+                self._barcode_win.destroy()
+        except Exception:
+            pass
+        self._barcode_win = None
         if hasattr(self, "order_tree"):
             for gid in self.order_tree.get_children(""):
                 self.order_tree.delete(gid)
         self.order_group_names.clear()
         self._order_saved_ids.clear()
+        self._order_lab_codes.clear()
         for entry in (
             getattr(self, "order_name_entry", None),
             getattr(self, "order_ref_entry", None),
@@ -6099,6 +6120,132 @@ class CBCApp(ctk.CTk):
         self._reset_registration_order("تم تفريغ الطلب وبيانات المريض.")
         self._clear_registration_patient()
 
+    # ---------- باركود الوحدات: كود مستقل لكل وحدة/مجموعة ----------
+    def _barcode_plan_groups(self) -> list:
+        """مجموعات الطلب التي تحتوي تحاليل فعلية (وحدة أو مجموعة)."""
+        groups = []
+        for gid in self.order_tree.get_children(""):
+            try:
+                if not self.order_tree.get_children(gid):
+                    continue
+            except Exception:
+                continue
+            groups.append((gid, self.order_group_names.get(gid, "") or ""))
+        return groups
+
+    def _apply_order_lab_codes(self, codes: dict):
+        """تحديث أكواد وحدات الطلب بعد الطباعة من نافذة الباركود."""
+        if not isinstance(codes, dict):
+            return
+        for gid, code in codes.items():
+            try:
+                if self.order_tree.exists(gid):
+                    self._order_lab_codes[gid] = str(code)
+            except Exception:
+                continue
+        if self._order_lab_codes:
+            summary = " | ".join(
+                f"{self.order_group_names.get(gid, '-')}: {code}"
+                for gid, code in self._order_lab_codes.items()
+                if self.order_tree.exists(gid)
+            )
+            try:
+                self.order_status_lbl.configure(text=T(f"أكواد الوحدات — {summary}"))
+            except Exception:
+                pass
+
+    def _on_barcode_window_closed(self):
+        self._barcode_win = None
+
+    def print_order_barcodes(self):
+        """فتح واجهة طباعة الملصقات ببيانات المريض ووحدات الطلب الحالية."""
+        groups = self._barcode_plan_groups()
+        if not groups:
+            messagebox.showwarning(
+                T("طباعة كود"),
+                T("أضف تحليلًا واحدًا على الأقل إلى الطلب أولًا."),
+                parent=self,
+            )
+            return
+
+        patient = self._collect_registration_patient()
+        patient_name = str(patient.get("patient_name") or "").strip()
+        patient_no = str(patient.get("patient_no") or "").strip()
+        if not patient_name:
+            messagebox.showwarning(
+                T("طباعة كود"),
+                T("يجب كتابة اسم المريض قبل طباعة الكود."),
+                parent=self,
+            )
+            try:
+                self.reg_entries["patient_name"].focus_set()
+            except Exception:
+                pass
+            return
+        if not patient_no:
+            messagebox.showwarning(
+                T("طباعة كود"),
+                T("يجب كتابة رقم المريض قبل طباعة الكود؛ فهو الذي يُطبع على الملصق."),
+                parent=self,
+            )
+            try:
+                self.reg_entries["patient_no"].focus_set()
+            except Exception:
+                pass
+            return
+
+        payload = [
+            {
+                "gid": gid,
+                "title": title,
+                "unit": record_unit(title) or title,
+            }
+            for gid, title in groups
+        ]
+        codes = {
+            gid: code for gid, code in self._order_lab_codes.items()
+            if self.order_tree.exists(gid)
+        }
+        try:
+            from lab_barcode_ui import BarcodeLabelWindow
+        except Exception as exc:
+            messagebox.showerror(
+                T("طباعة كود"),
+                T(f"تعذر تحميل واجهة الباركود:\n{exc}"),
+                parent=self,
+            )
+            return
+
+        win = self._barcode_win
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.refresh_data(patient, payload, codes)
+                    win.deiconify()
+                    win.lift()
+                    win.focus_force()
+                    return
+            except Exception:
+                self._barcode_win = None
+        try:
+            self._barcode_win = BarcodeLabelWindow(
+                self,
+                patient=patient,
+                groups=payload,
+                codes=codes,
+                on_codes_changed=self._apply_order_lab_codes,
+                on_status=self.log,
+                on_close=self._on_barcode_window_closed,
+                tr=T,
+            )
+        except Exception as exc:
+            self._barcode_win = None
+            messagebox.showerror(
+                T("خطأ"),
+                T(f"تعذر فتح واجهة طباعة الباركود:\n{exc}"),
+                parent=self,
+            )
+
     def _collect_registration_patient(self) -> dict:
         user = self.current_user or {}
 
@@ -6143,19 +6290,28 @@ class CBCApp(ctk.CTk):
         patient = patient or self._collect_registration_patient()
         username = (self.current_user or {}).get("username", "")
         rid = self._order_saved_ids.get(gid)
+
+        # رقم المعمل خاص بكل وحدة/مجموعة: كود الباركود المطبوع لها إن وُجد
+        group_patient = dict(patient)
+        code = self._order_lab_codes.get(gid)
+        if code:
+            group_patient["lab_no"] = code
+
         if rid:
             if self._report_has_results(rid):
                 raise ValueError(
                     "هذا السجل يحتوي نتائج مسجلة بالفعل؛ افتحه من سجل البيانات للتعديل."
                 )
-            self.db.update_report(rid, patient, rows, tpl_name or "تحاليل إضافية", username=username)
+            self.db.update_report(
+                rid, group_patient, rows, tpl_name or "تحاليل إضافية", username=username
+            )
             return rid
         # سجل جديد: نولّد رقم فاتورة كما في الحفظ العادي (تحديث السجل يحافظ على فاتورته)
-        patient = dict(patient)
         if not patient.get("invoice_no"):
             patient["invoice_no"] = self._generate_invoice_no()
+        group_patient["invoice_no"] = patient["invoice_no"]
         rid = self.db.save_report(
-            patient, rows, tpl_name or "تحاليل إضافية",
+            group_patient, rows, tpl_name or "تحاليل إضافية",
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
         self._order_saved_ids[gid] = rid
