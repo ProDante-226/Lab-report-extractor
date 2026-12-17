@@ -168,6 +168,21 @@ CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_log(created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_report ON audit_log(report_id, id);
 CREATE INDEX IF NOT EXISTS idx_audit_action_report ON audit_log(action, report_id);
 CREATE INDEX IF NOT EXISTS idx_print_log_report ON print_log(report_id);
+
+-- سجل أكواد الباركود المحجوزة: يضمن عدم تكرار أي كود بين الأجهزة أو بعد حذف/إعادة إنشاء العداد
+CREATE TABLE IF NOT EXISTS lab_codes (
+    code        TEXT PRIMARY KEY,
+    created_at  TEXT NOT NULL DEFAULT '',
+    report_id   INTEGER NOT NULL DEFAULT 0,
+    patient_key TEXT NOT NULL DEFAULT '',
+    group_title TEXT NOT NULL DEFAULT ''
+);
+
+-- آخر رقم تسلسلي مستخدم لكل بادئة (YYMM) داخل قاعدة البيانات المشتركة
+CREATE TABLE IF NOT EXISTS lab_code_seq (
+    prefix   TEXT PRIMARY KEY,
+    last_seq INTEGER NOT NULL DEFAULT 0
+);
 """
 
 
@@ -292,6 +307,25 @@ class LabDatabase:
             ).fetchone()
             if first_user is not None:
                 conn.execute("UPDATE users SET role = 'admin' WHERE id = ?", (first_user[0],))
+
+        # ترحيل أكواد الباركود الموجودة مسبقًا إلى سجل الأكواد المحجوزة حتى لا تُعاد مستقبلًا
+        existing_codes = conn.execute(
+            "SELECT id, lab_no, created_at, patient_no FROM reports WHERE TRIM(lab_no) <> ''"
+        ).fetchall()
+        for row in existing_codes:
+            code = str(row["lab_no"] or "").strip()
+            if not code:
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO lab_codes "
+                "(code, created_at, report_id, patient_key) VALUES (?, ?, ?, ?)",
+                (
+                    code,
+                    str(row["created_at"] or ""),
+                    int(row["id"] or 0),
+                    str(row["patient_no"] or ""),
+                ),
+            )
 
     # ------------------------------------------------------------------
     # توافقية السجلات القديمة (DPAPI) + القاعدة المشتركة غير المشفّرة
@@ -473,15 +507,45 @@ class LabDatabase:
         blob = self._pack_secure(data, tests)
         with conn:
             cur = conn.execute(
-                "INSERT INTO reports (template, created_at, secure_blob, tests_count) "
-                "VALUES (?, ?, ?, ?)",
-                (template or "", created, blob, len(tests)),
+                "INSERT INTO reports (template, created_at, secure_blob, tests_count, lab_no) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (template or "", created, blob, len(tests), data.get("lab_no", "")),
             )
             report_id = int(cur.lastrowid)
+            self._mark_lab_code_used(
+                conn, data.get("lab_no", ""), report_id,
+                data.get("patient_no", ""), template or "",
+            )
         self._patient_cache[report_id] = data
         self._results_cache[report_id] = self._tests_have_results(tests)
         self._templates_cache = None
         return report_id
+
+    @staticmethod
+    def _mark_lab_code_used(conn: sqlite3.Connection, code: str, report_id: int = 0,
+                            patient_key: str = "", group_title: str = "") -> None:
+        """ربط كود باركود محجوز بالسجل المحفوظ (لا يُلغى الحجز ولا يُعاد استخدام الكود)."""
+        text = str(code or "").strip()
+        if not text:
+            return
+        try:
+            conn.execute(
+                "INSERT INTO lab_codes (code, created_at, report_id, patient_key, group_title) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(code) DO UPDATE SET "
+                "report_id = CASE WHEN lab_codes.report_id = 0 AND excluded.report_id > 0 "
+                "THEN excluded.report_id ELSE lab_codes.report_id END",
+                (
+                    text,
+                    datetime.now().strftime(DATETIME_FMT),
+                    int(report_id or 0),
+                    str(patient_key or "").strip(),
+                    str(group_title or "").strip(),
+                ),
+            )
+        except sqlite3.OperationalError:
+            # قاعدة قديمة لم تُنشأ فيها جداول الأكواد بعد: نتجاهل الربط فقط دون تعطيل الحفظ
+            pass
 
     def _prepare_update(self, row, patient: dict, rows, template):
         """بيانات التعديل الجاهزة دون كتابة (تُستخدم للحفظ الفردي والمجمّع)."""
@@ -515,11 +579,16 @@ class LabDatabase:
         """كتابة سجل واحد داخل معاملة قائمة."""
         blob = self._pack_secure(data, tests)
         conn.execute(
-            "UPDATE reports SET template = ?, secure_blob = ?, tests_count = ? WHERE id = ?",
-            (template, blob, len(tests), int(report_id)),
+            "UPDATE reports SET template = ?, secure_blob = ?, tests_count = ?, lab_no = ? "
+            "WHERE id = ?",
+            (template, blob, len(tests), data.get("lab_no", ""), int(report_id)),
         )
         # تنظيف صفوف الصيغة القديمة إن كانت موجودة
         conn.execute("DELETE FROM report_tests WHERE report_id = ?", (int(report_id),))
+        self._mark_lab_code_used(
+            conn, data.get("lab_no", ""), int(report_id),
+            data.get("patient_no", ""), template or "",
+        )
 
     def update_report(self, report_id: int, patient: dict, rows, template: str = None,
                       username: str = "") -> bool:
@@ -688,6 +757,114 @@ class LabDatabase:
 
         keyed.sort(key=lambda item: item[0], reverse=(order == "newest"))
         return [data for _key, data in keyed]
+
+    def lab_no_exists(self, lab_no: str) -> bool:
+        """هل رقم المعمل/الباركود مستخدم في سجل آخر غير محذوف؟
+
+        يعتمد على عمود lab_no المفهرس (تُكتب فيه كل السجلات الجديدة).
+        """
+        key = str(lab_no or "").strip()
+        if not key:
+            return False
+        conn = self.connect()
+        row = conn.execute(
+            "SELECT 1 FROM reports WHERE deleted_at = '' AND lab_no = ? LIMIT 1",
+            (key,),
+        ).fetchone()
+        return row is not None
+
+    def reserve_lab_code(self, prefix: str = "", min_seq: int = 1, digits: int = 6,
+                         extra_used=None) -> str:
+        """حجز كود باركود فريد مطلقًا داخل قاعدة البيانات المشتركة.
+
+        يُنفَّذ داخل معاملة كتابة فورية (BEGIN IMMEDIATE) حتى لا يحصل جهازان على
+        الكود نفسه، ويُسجَّل الكود في جدول lab_codes الدائم فلا يُعاد استخدامه أبدًا
+        حتى لو حُذف السجل أو أُعيد إنشاء ملف العداد المحلي.
+        """
+        prefix = str(prefix or "").strip() or datetime.now().strftime("%y%m")
+        try:
+            digits = max(4, int(digits))
+        except (TypeError, ValueError):
+            digits = 6
+        try:
+            min_seq = max(1, int(min_seq))
+        except (TypeError, ValueError):
+            min_seq = 1
+        extra = {
+            str(code).strip() for code in (extra_used or []) if str(code).strip()
+        }
+        low = prefix + ("0" * digits)
+        high = prefix + ("9" * digits)
+
+        def _max_seq(conn: sqlite3.Connection, sql: str) -> int:
+            best = 0
+            for row in conn.execute(sql, (low, high)).fetchall():
+                text = str(row[0] or "").strip()
+                if text.startswith(prefix) and len(text) == len(prefix) + digits:
+                    suffix = text[len(prefix):]
+                    if suffix.isdigit():
+                        best = max(best, int(suffix))
+            return best
+
+        conn = sqlite3.connect(self.db_path, timeout=30, isolation_level=None)
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            for attempt in range(5):
+                try:
+                    conn.execute("BEGIN IMMEDIATE")
+                    max_existing = max(
+                        _max_seq(conn, "SELECT code FROM lab_codes WHERE code >= ? AND code <= ?"),
+                        _max_seq(conn, "SELECT lab_no FROM reports WHERE lab_no >= ? AND lab_no <= ?"),
+                    )
+                    row = conn.execute(
+                        "SELECT last_seq FROM lab_code_seq WHERE prefix = ?", (prefix,)
+                    ).fetchone()
+                    last_seq = int(row[0] or 0) if row else 0
+                    seq = max(last_seq, min_seq - 1, max_existing)
+                    while True:
+                        seq += 1
+                        code = f"{prefix}{seq:0{digits}d}"
+                        if code in extra:
+                            continue
+                        if conn.execute(
+                            "SELECT 1 FROM lab_codes WHERE code = ? LIMIT 1", (code,)
+                        ).fetchone():
+                            continue
+                        if conn.execute(
+                            "SELECT 1 FROM reports WHERE TRIM(lab_no) = ? LIMIT 1", (code,)
+                        ).fetchone():
+                            continue
+                        break
+                    now = datetime.now().strftime(DATETIME_FMT)
+                    conn.execute(
+                        "INSERT INTO lab_codes (code, created_at) VALUES (?, ?)", (code, now)
+                    )
+                    conn.execute(
+                        "INSERT INTO lab_code_seq (prefix, last_seq) VALUES (?, ?) "
+                        "ON CONFLICT(prefix) DO UPDATE SET last_seq = excluded.last_seq",
+                        (prefix, seq),
+                    )
+                    conn.execute("COMMIT")
+                    return code
+                except sqlite3.OperationalError as exc:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    message = str(exc).lower()
+                    if ("locked" in message or "busy" in message) and attempt < 4:
+                        time.sleep(0.05 * (attempt + 1))
+                        continue
+                    raise
+                except Exception:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    raise
+            raise RuntimeError("قاعدة البيانات مشغولة، تعذر حجز كود باركود فريد.")
+        finally:
+            conn.close()
 
     def list_templates(self):
         """أسماء القوالب الموجودة فعليًا في السجلات غير المحذوفة، مرتبة أبجديًا.

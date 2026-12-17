@@ -154,7 +154,7 @@ DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
 APP_NAME = "LabSync"
-APP_VERSION = "1.3"
+APP_VERSION = "1.32"
 
 # ============================================================
 # سجل الأخطاء إلى ملف (مهم في نسخة exe بدون نافذة أوامر)
@@ -1049,6 +1049,84 @@ def save_custom_library_items(items: list) -> str:
         os.fsync(f.fileno())
     os.replace(tmp_path, path)
     return path
+
+
+def test_usage_file() -> str:
+    """ملف عدّادات استخدام التحاليل (يبقى بجانب البرنامج بعد الإغلاق)."""
+    return os.path.join(BASE_DIR, "test_usage.json")
+
+
+def load_test_usage() -> dict:
+    """قراءة عدّادات الاستخدام: اسم موحّد -> عدد مرات الإضافة."""
+    try:
+        with open(test_usage_file(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    counts = {}
+    for key, value in data.items():
+        try:
+            counts[str(key)] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return counts
+
+
+def save_test_usage(counts: dict) -> None:
+    """كتابة ذرّية لملف عدّادات الاستخدام."""
+    path = test_usage_file()
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(counts, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
+def bump_test_usage(name: str) -> None:
+    """زيادة عدّاد تحليل عند إضافته إلى الطلب أو سجل النتائج."""
+    key = canon(name)
+    if not key:
+        return
+    try:
+        counts = load_test_usage()
+        counts[key] = int(counts.get(key, 0)) + 1
+        save_test_usage(counts)
+    except Exception:
+        pass
+
+
+def sort_library_items(items: list, usage: dict, mode: str) -> list:
+    """ترتيب تحاليل سجل التحاليل: أبجديًا أو حسب كثرة الاستخدام (الأكثر أولًا)."""
+    ordered = list(items or [])
+    if mode == SORT_BY_NAME_LABEL:
+        ordered.sort(key=lambda it: canon(it.get("name", "")))
+    else:
+        counts = usage or {}
+        ordered.sort(
+            key=lambda it: (
+                -int(counts.get(canon(it.get("name", "")), 0)),
+                canon(it.get("name", "")),
+            )
+        )
+    return ordered
+
+
+def filter_library_items(items: list, query: str = "", unit_filter: str = "") -> list:
+    """تصفية تحاليل السجل بالبحث والوحدة. «تلقائي (الكل)» و«كل الوحدات» بلا تصفية."""
+    q = canon(str(query or "").strip())
+    wanted = str(unit_filter or "").strip()
+    result = []
+    for item in items or []:
+        if q and q not in canon(item.get("name", "")):
+            continue
+        section = str(item.get("section") or "").strip()
+        if wanted in UNIT_NAMES and canon(section) != canon(wanted):
+            continue
+        result.append(item)
+    return result
 
 
 def all_library_items() -> list:
@@ -2132,6 +2210,9 @@ ORDER_OPTIONS = {
 
 DEFAULT_ORDER_LABEL = "الأحدث أولًا"
 TEMPLATE_FILTER_ALL = "كل الوحدات"
+AUTO_ALL_LABEL = "تلقائي (الكل)"
+SORT_BY_USAGE_LABEL = "الأكثر استخدامًا"
+SORT_BY_NAME_LABEL = "الاسم (أ-ي)"
 RESULTS_STATUS_ALL = "الكل"
 RESULTS_STATUS_SAVED = "المسجلة"
 RESULTS_STATUS_PRINTED = "المطبوعة"
@@ -3455,280 +3536,6 @@ class PatientHistoryWindow(ctk.CTkToplevel):
 
 
 # ============================================================
-# صفحة سجل البيانات (قاعدة البيانات)
-# ============================================================
-# ============================================================
-# تعديل بيانات تسجيل المريض لسجل محفوظ في سجل البيانات
-# ============================================================
-class PatientDataEditWindow(ctk.CTkToplevel):
-    """نافذة لتعديل بيانات تسجيل المريض (الاسم/الأرقام/السن/النوع...) دون تغيير النتائج."""
-
-    FIELDS = (
-        ("patient_name", "اسم المريض"),
-        ("patient_no", "رقم المريض"),
-        ("lab_no", "رقم المعمل Lab No"),
-        ("national_id", "الرقم القومي"),
-        ("age", "العمر"),
-        ("sex", "النوع"),
-        ("location", "الموقع"),
-        ("doctor", "الطبيب المحوِّل"),
-        ("lab_manager", "مدير المعمل"),
-    )
-
-    def __init__(self, page, app, db, rec: dict):
-        super().__init__(page)
-        self.page = page
-        self.app = app
-        self.db = db
-        self.rec = dict(rec or {})
-        self.patient = dict(self.rec.get("patient") or {})
-        self.vars: dict = {}
-        self._entries: dict = {}
-
-        self.title(T("تعديل بيانات المريض"))
-        self.geometry("560x640")
-        self.minsize(480, 520)
-        try:
-            self.transient(page.winfo_toplevel())
-        except Exception:
-            pass
-        register_child_window(self)
-        set_window_icon(self)
-
-        header = ctk.CTkFrame(self)
-        header.pack(fill="x", padx=14, pady=(12, 4))
-        ctk.CTkLabel(
-            header, text=T("تعديل بيانات تسجيل المريض"), font=F(16, True), anchor="e"
-        ).pack(fill="x", padx=8, pady=(6, 2))
-        info = (
-            f"{T('سجل رقم')} {self.rec.get('id', '-')}  |  "
-            f"{T('الوحدة')}: {record_display_label(self.rec.get('template')) or '-'}  |  "
-            f"{display_datetime(self.rec.get('created_at'))}"
-        )
-        ctk.CTkLabel(header, text=info, font=F(11), anchor="e", text_color="#9AA0A6").pack(
-            fill="x", padx=8, pady=(0, 6)
-        )
-
-        form = ctk.CTkScrollableFrame(self)
-        form.pack(fill="both", expand=True, padx=10, pady=4)
-        form.grid_columnconfigure(1, weight=1)
-
-        for row, (key, label) in enumerate(self.FIELDS):
-            ctk.CTkLabel(form, text=T(label + ":"), font=F(12, True), anchor="e").grid(
-                row=row, column=0, padx=(10, 8), pady=6, sticky="e"
-            )
-            var = tk.StringVar(value=str(self.patient.get(key) or ""))
-            self.vars[key] = var
-            if key == "sex":
-                entry = ctk.CTkComboBox(
-                    form, values=["", "Male", "Female", "ذكر", "أنثى"],
-                    variable=var, font=F(12), dropdown_font=F(12),
-                )
-            else:
-                entry = ctk.CTkEntry(form, textvariable=var, font=F(12))
-            entry.grid(row=row, column=1, padx=(0, 10), pady=6, sticky="ew")
-            self._entries[key] = entry
-
-        ctk.CTkLabel(
-            self,
-            text=T(
-                "تعديل البيانات لا يغيّر نتائج التحاليل ولا رقم السجل ولا تاريخه.\n"
-                "إذا كان لرقم المريض عدة سجلات يمكنك تطبيق التعديل على جميعها."
-            ),
-            font=F(11), anchor="e", text_color="#9AA0A6", justify="right",
-        ).pack(fill="x", padx=18, pady=(0, 2))
-
-        actions = ctk.CTkFrame(self, fg_color="transparent")
-        actions.pack(fill="x", padx=14, pady=(4, 12))
-        ctk.CTkButton(
-            actions, text=T("حفظ التعديل"), width=140, height=36, font=F(12, True),
-            fg_color="#1E6F50", hover_color="#15523B", command=self._save,
-        ).pack(side="right", padx=4)
-        ctk.CTkButton(
-            actions, text=T("إلغاء"), width=100, height=36, font=F(12),
-            fg_color="#5A6268", hover_color="#43494F", command=self.destroy,
-        ).pack(side="right", padx=4)
-
-        self.protocol("WM_DELETE_WINDOW", self.destroy)
-        try:
-            self.after(60, self._focus_name)
-        except Exception:
-            pass
-        try:
-            self.grab_set()
-        except Exception:
-            pass
-
-    def _focus_name(self):
-        try:
-            self._entries["patient_name"].focus_set()
-        except Exception:
-            pass
-
-    def _linked_records(self) -> list[dict]:
-        """السجلات الأخرى المرتبطة بنفس رقم المريض الأصلي (قبل التعديل)."""
-        original_no = str(self.patient.get("patient_no") or "").strip()
-        if not original_no:
-            return []
-        try:
-            history = self.db.get_patient_history(original_no)
-        except Exception:
-            return []
-        current_id = int(self.rec.get("id") or 0)
-        return [
-            rec for rec in history
-            if int(rec.get("id") or 0) != current_id
-        ]
-
-    def _sync_open_editor(self, patient: dict, updated_ids: list[int]):
-        """مزامنة بيانات المريض في صفحة تسجيل النتائج إن كان أحد السجلات مفتوحًا للتعديل."""
-        try:
-            editing_id = int(getattr(self.app, "_editing_report_id", 0) or 0)
-        except Exception:
-            editing_id = 0
-        if not editing_id or editing_id not in updated_ids:
-            return
-        try:
-            for key, entry in (
-                ("patient_name", self.app.patient_name_entry),
-                ("patient_no", self.app.patient_no_entry),
-                ("lab_no", self.app.lab_no_entry),
-                ("national_id", self.app.national_id_entry),
-                ("age", self.app.age_entry),
-                ("sex", self.app.sex_entry),
-                ("location", self.app.location_entry),
-                ("doctor", self.app.doctor_entry),
-                ("lab_manager", self.app.lab_manager_entry),
-            ):
-                self.app._set_entry_text(entry, patient.get(key, ""))
-            self.app._sync_sex_from_entry()
-        except Exception:
-            pass
-
-    def _save(self):
-        patient = dict(self.patient)
-        for key, var in self.vars.items():
-            try:
-                patient[key] = str(var.get() or "").strip()
-            except Exception:
-                patient[key] = patient.get(key, "")
-        if not patient.get("patient_name"):
-            messagebox.showwarning(
-                T("تنبيه"), T("يجب كتابة اسم المريض قبل الحفظ."), parent=self
-            )
-            try:
-                self._entries["patient_name"].focus_set()
-            except Exception:
-                pass
-            return
-
-        label = patient.get("patient_name") or patient.get("patient_no") or "-"
-        original_no = str(self.patient.get("patient_no") or "").strip()
-        linked = self._linked_records()
-
-        apply_all = False
-        if linked:
-            answer = messagebox.askyesnocancel(
-                T("تعديل بيانات المريض"),
-                T(
-                    f"رقم المريض «{original_no}» مرتبط بـ {len(linked)} سجل آخر.\n\n"
-                    "نعم: تطبيق التعديل على جميع السجلات المرتبطة بهذا الرقم.\n"
-                    "لا: تطبيق التعديل على هذا السجل فقط.\n"
-                    "إلغاء: الرجوع دون حفظ."
-                ),
-                parent=self,
-            )
-            if answer is None:
-                return
-            apply_all = bool(answer)
-        else:
-            if not messagebox.askyesno(
-                T("تأكيد التعديل"),
-                T(
-                    f"هل تريد حفظ تعديل بيانات المريض «{label}»؟\n"
-                    "لا تتغير نتائج التحاليل ولا رقم السجل ولا تاريخه."
-                ),
-                parent=self,
-            ):
-                return
-
-        username = (self.page._current_user() or {}).get("username", "")
-        current_id = int(self.rec.get("id") or 0)
-        targets = list(linked) if apply_all else []
-        targets.insert(0, self.rec)
-
-        updated_ids: list[int] = []
-        errors: list[tuple[int, str]] = []
-        for rec in targets:
-            rid = int(rec.get("id") or 0)
-            if not rid:
-                continue
-            try:
-                if rid == current_id:
-                    rows = self.rec.get("rows") or []
-                else:
-                    full = self.db.get_report(rid)
-                    if not full:
-                        continue
-                    rows = full.get("rows") or []
-                self.db.update_report(rid, patient, rows, username=username)
-                updated_ids.append(rid)
-            except Exception as exc:
-                errors.append((rid, str(exc)))
-
-        if not updated_ids:
-            detail = "\n".join(f"سجل {rid}: {msg}" for rid, msg in errors) or "خطأ غير معروف"
-            messagebox.showerror(
-                T("خطأ"), T(f"تعذر حفظ تعديل بيانات المريض:\n{detail}"), parent=self
-            )
-            return
-
-        # تحديث القائمة مع الحفاظ على تحديد السجل الحالي
-        try:
-            self.page.refresh()
-            iid = str(current_id)
-            if self.page.tree.exists(iid):
-                self.page.tree.selection_set(iid)
-                self.page.tree.see(iid)
-                self.page._sync_checks_to_selection()
-        except Exception:
-            pass
-
-        # إذا كان أحد السجلات المحدَّثة مفتوحًا للتعديل في صفحة النتائج: نزامن بيانات المريض فقط
-        self._sync_open_editor(patient, updated_ids)
-
-        try:
-            self.app.log(
-                f"تم تعديل بيانات المريض «{label}» في {len(updated_ids)} سجل "
-                f"(السجل رقم {current_id}، رقم المريض {original_no or '-'}) "
-                f"(الحساب: {username or '-'})."
-            )
-        except Exception:
-            pass
-
-        if errors:
-            detail = "\n".join(f"سجل {rid}: {msg}" for rid, msg in errors)
-            messagebox.showwarning(
-                T("تم جزئيًا"),
-                T(
-                    f"تم حفظ بيانات المريض في {len(updated_ids)} سجل، وتعذر تعديل:\n{detail}"
-                ),
-                parent=self,
-            )
-        else:
-            extra = (
-                f"\nتم تطبيق التعديل على {len(updated_ids)} سجل مرتبط بنفس رقم المريض."
-                if len(updated_ids) > 1 else ""
-            )
-            messagebox.showinfo(
-                T("تم التعديل"),
-                T(f"تم حفظ بيانات المريض بنجاح.\nرقم السجل: {current_id}{extra}"),
-                parent=self,
-            )
-        self.destroy()
-
-
-# ============================================================
 # صفحة سجل البيانات المحفوظة
 # ============================================================
 class ResultsLogPage(ctk.CTkFrame):
@@ -4239,6 +4046,11 @@ class ResultsLogPage(ctk.CTkFrame):
             state="normal" if self._current_user() else "disabled",
         )
         self.print_btn.configure(text=T(f"طباعة المحدد ({count})"))
+        # زر «تعديل البيانات» يعمل فقط عند تحديد سجل مريض واحد
+        try:
+            self.edit_data_btn.configure(state="normal" if count == 1 else "disabled")
+        except Exception:
+            pass
         try:
             children = [iid for iid in self.tree.get_children() if str(iid).isdigit()]
             all_checked = bool(children) and len(self._checked) >= len(children)
@@ -4456,23 +4268,26 @@ class ResultsLogPage(ctk.CTkFrame):
         self.on_close()
 
     def edit_patient_data(self):
-        """تعديل بيانات تسجيل المريض (الاسم/الرقم/السن/...) لسجل محفوظ دون المساس بنتائجه."""
-        user = self._current_user()
-        if not user:
-            if messagebox.askyesno(
-                T("تسجيل الدخول"),
-                T("يجب تسجيل الدخول أولاً لتعديل بيانات المريض وتوثيق التعديل.\nهل تريد فتح نافذة تسجيل الدخول الآن؟"),
-                parent=self,
-            ):
-                self.parent.open_login()
-            return
+        """إرجاع طلب المريض المحدد إلى صفحة التسجيل (بيانات المريض + التحاليل المختارة)
+        كما لو كان المستخدم في الخطوة بعد الحفظ وقبل التفريغ، لتعديل البيانات ثم الحفظ."""
         rec = self._one_selected_record(full=True)
         if not rec:
             return
         try:
-            PatientDataEditWindow(self, self.parent, self.db, rec)
+            restored = self.parent.restore_registration_from_record(rec)
         except Exception as exc:
-            messagebox.showerror(T("خطأ"), T(f"تعذر فتح نافذة تعديل البيانات:\n{exc}"), parent=self)
+            messagebox.showerror(
+                T("خطأ"), T(f"تعذر فتح بيانات المريض في صفحة التسجيل:\n{exc}"), parent=self
+            )
+            return
+        if not restored:
+            return
+        try:
+            self.parent.deiconify()
+            self.parent.lift()
+            self.parent.focus_force()
+        except Exception:
+            pass
 
     def open_patient_record(self):
         """عرض جميع النتائج السابقة للمريض المحدد حسب رقم المريض بغض النظر عن التاريخ."""
@@ -4715,6 +4530,7 @@ class CBCApp(ctk.CTk):
         self._after_login = None      # إجراء يُنفّذ بعد نجاح تسجيل الدخول
         self._log_win = None          # صفحة سجل البيانات المحفوظة
         self._library_win = None      # نافذة سجل التحاليل (مكتبة التحاليل)
+        self._barcode_win = None      # نافذة طباعة أكواد الباركود للطلب
         self._patient_win = None      # نافذة سجل المريض (من صفحة تسجيل النتائج)
         self._db_preview_path = None  # ملف PDF مؤقت لمعاينة سجل محفوظ
         self._editing_report_id = None  # رقم السجل الجاري تعديله (None = حفظ جديد)
@@ -4724,8 +4540,21 @@ class CBCApp(ctk.CTk):
         # صفحة تسجيل بيانات المريض: طلبات القوالب المتعددة لنفس المريض
         self.reg_entries: dict = {}
         self.order_group_names: dict = {}
-        self._order_saved_ids: dict = {}  # iid مجموعة القالب -> رقم السجل المحفوظ
+        self._order_rows: dict = {}          # gid -> قائمة صفوف التحاليل [{tid, name, ref, unit, price}]
+        self._order_saved_ids: dict = {}     # gid مجموعة القالب -> رقم السجل المحفوظ
+        self._order_lab_codes: dict = {}     # gid مجموعة قالب/وحدة -> كود الباركود (رقم المعمل)
+        self._order_barcode_printed: set = set()  # مجموعات الطلب التي طُبع باركودها
         self._order_seq = 0
+        self._order_row_seq = 0
+        self._order_selected_rows: set = set()    # أكواد صفوف التحاليل المحددة (نصها أزرق)
+        self._order_selected_panels: set = set()  # أكواد المجموعات المحددة (زر المجموعة أزرق)
+        self._order_active_unit = ""
+        self._order_tab_buttons: dict = {}
+        self._order_row_buttons: dict = {}
+        self._order_panel_buttons: dict = {}
+        self._order_rows_by_tid: dict = {}
+        self._order_catalog_buttons: dict = {}
+        self._order_focus_gid = ""
         self._patient_source = "home"     # آخر صفحة كُتبت فيها بيانات المريض
         self._last_main_tab = None
         self.quality_records: list = []   # قراءات ضبط الجودة (تُحفظ محليًا في JSON)
@@ -5562,7 +5391,7 @@ class CBCApp(ctk.CTk):
         ).pack(fill="x", padx=12, pady=(6, 0))
         ctk.CTkLabel(
             outer,
-            text=T("اختر تحاليل الوحدة من سجل التحاليل: التحاليل الفردية تُجمع في سجل الوحدة، وكل مجموعة (مثل CBC) تُحفظ كسجل مستقل بنفس بيانات المريض."),
+            text=T("تظهر كل تحاليل الوحدة داخل تبويبها؛ انقر على زر التحليل لتحديده (يتحول لون النص إلى الأزرق)، وانقر مرة أخرى لإلغاء التحديد. التحاليل الفردية تُجمع في سجل الوحدة، وكل مجموعة (مثل CBC) تُحفظ كسجل مستقل بنفس بيانات المريض."),
             font=F(11),
             text_color="#9AA0A6",
             anchor="w",
@@ -5629,6 +5458,7 @@ class CBCApp(ctk.CTk):
             width=220,
             font=F(12),
             dropdown_font=F(12),
+            command=self._on_reg_unit_combo_changed,
         )
         self.reg_unit_combo.pack(side="left", padx=6, pady=8)
         ctk.CTkButton(
@@ -5643,80 +5473,31 @@ class CBCApp(ctk.CTk):
         )
         self.reg_unit_hint_lbl.pack(side="left", padx=(10, 6), pady=8)
 
-        # إضافة تحليل داخل سجل الوحدة المحددة (وليس داخل مجموعة)
-        add_test_frame = ctk.CTkFrame(outer)
-        add_test_frame.pack(fill="x", padx=10, pady=4)
-        ctk.CTkLabel(
-            add_test_frame, text=T("إضافة تحليل فردي إلى سجل الوحدة:"), font=F(13, True)
-        ).grid(row=0, column=0, padx=(12, 6), pady=8, sticky="w")
-        self.order_name_entry = ctk.CTkEntry(
-            add_test_frame, width=180, font=F(12), placeholder_text=T("اسم التحليل")
+        # مربع الطلب الكبير: تبويبات الوحدات أعلى المربع، وداخل كل صفحة وحدة
+        # أزرار التحاليل مرتبة في شبكة (يتغير لون نص الزر إلى الأزرق عند تحديده).
+        self.order_box = ctk.CTkFrame(
+            outer, fg_color="#1B1F24", corner_radius=8, height=360,
         )
-        self.order_name_entry.grid(row=0, column=1, padx=4, pady=8)
-        self.order_ref_entry = ctk.CTkEntry(
-            add_test_frame, width=160, font=F(12), placeholder_text="12.0 - 15.5"
-        )
-        self.order_ref_entry.grid(row=0, column=2, padx=4, pady=8)
-        self.order_unit_entry = ctk.CTkEntry(
-            add_test_frame, width=120, font=F(12), placeholder_text=T("وحدة القياس")
-        )
-        self.order_unit_entry.grid(row=0, column=3, padx=4, pady=8)
-        self.order_price_entry = ctk.CTkEntry(
-            add_test_frame, width=100, font=F(12), placeholder_text=T("السعر")
-        )
-        self.order_price_entry.grid(row=0, column=4, padx=4, pady=8)
-        ctk.CTkButton(
-            add_test_frame, text=T("+ إضافة تحليل"), width=120, height=32,
-            font=F(12, True), command=self._order_add_test,
-        ).grid(row=0, column=5, padx=(8, 12), pady=8)
-        self.order_name_entry.bind("<Return>", lambda _e: self._order_add_test())
-
-        # جدول الطلب: القالب كرأس مجموعة وتحته تحاليله (بدون عمود نتيجة) + مربع تحديد لكل تحليل
-        tree_frame = ctk.CTkFrame(outer, fg_color="transparent")
-        tree_frame.pack(fill="both", expand=True, padx=10, pady=4)
-        style = ttk.Style(self)
+        self.order_box.pack(fill="both", expand=True, padx=10, pady=(6, 4))
         try:
-            style.theme_use("clam")
+            self.order_box.pack_propagate(False)
         except Exception:
             pass
-        style.configure(
-            "Order.Treeview",
-            background="#2B2B2B", fieldbackground="#2B2B2B", foreground="#E6E6E6",
-            rowheight=28, borderwidth=0,
-        )
-        style.configure(
-            "Order.Treeview.Heading",
-            background="#1F4E78", foreground="#FFFFFF", relief="flat",
-            font=("Tahoma", 10, "bold"),
-        )
-        style.map("Order.Treeview", background=[("selected", "#1E6F50")])
 
-        columns = ("check", "ref", "unit", "price")
-        headers = {
-            "check": T("تحديد"), "ref": T("المدى المرجعي"),
-            "unit": T("الوحدة"), "price": T("السعر"),
-        }
-        widths = {"check": 55, "ref": 160, "unit": 110, "price": 90}
-        self.order_tree = ttk.Treeview(
-            tree_frame, columns=columns, show="tree headings",
-            style="Order.Treeview", selectmode="extended", height=9,
+        self._order_tabs_frame = ctk.CTkFrame(self.order_box, fg_color="transparent")
+        self._order_tabs_frame.pack(fill="x", padx=6, pady=(6, 2))
+
+        self._order_content_wrap = ctk.CTkFrame(
+            self.order_box, fg_color="#22272E", corner_radius=6,
         )
-        self.order_tree.heading("#0", text=T("الوحدة / المجموعة / التحليل"), anchor="w")
-        self.order_tree.column("#0", width=320, anchor="w")
-        for col in columns:
-            self.order_tree.heading(col, text=headers[col], anchor="center")
-            self.order_tree.column(col, width=widths[col], anchor="center")
-        self.order_tree.tag_configure(
-            "group", background="#153754", foreground="#FFFFFF", font=("Tahoma", 10, "bold")
+        self._order_content_wrap.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        self._order_content_wrap.grid_rowconfigure(0, weight=1)
+        self._order_content_wrap.grid_columnconfigure(0, weight=1)
+
+        self._order_scroll = ctk.CTkScrollableFrame(
+            self._order_content_wrap, fg_color="transparent",
         )
-        self.order_tree.tag_configure("test", background="#2B2B2B", foreground="#E6E6E6")
-        self.order_tree.bind("<Button-1>", self._on_order_tree_click, add="+")
-        tree_frame.grid_rowconfigure(0, weight=1)
-        tree_frame.grid_columnconfigure(0, weight=1)
-        self.order_tree.grid(row=0, column=0, sticky="nsew")
-        vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=self.order_tree.yview)
-        vsb.grid(row=0, column=1, sticky="ns")
-        self.order_tree.configure(yscrollcommand=vsb.set)
+        self._order_scroll.grid(row=0, column=0, sticky="nsew", padx=2, pady=2)
 
         # أزرار الطلب
         actions = ctk.CTkFrame(outer, fg_color="transparent")
@@ -5743,8 +5524,14 @@ class CBCApp(ctk.CTk):
             fg_color="#5A6268", hover_color="#43494F", font=F(12),
             command=self._clear_registration_order,
         ).pack(side="right", padx=4)
+        ctk.CTkButton(
+            actions, text=T("طباعة كود"), width=110, height=34,
+            fg_color="#B45309", hover_color="#8A3F07", font=F(12, True),
+            command=self.print_order_barcodes,
+        ).pack(side="right", padx=4)
 
         self._refresh_order_unit_combo()
+        self._order_refresh_ui()
 
     def _refresh_order_unit_combo(self):
         """تحديث قائمة الوحدات في صفحة التسجيل."""
@@ -5757,27 +5544,24 @@ class CBCApp(ctk.CTk):
             pass
 
     def _find_order_group_by_title(self, title: str):
-        """إرجاع iid مجموعة الطلب التي تحمل هذا العنوان (وحدة أو مجموعة)."""
+        """إرجاع gid مجموعة الطلب التي تحمل هذا العنوان (وحدة أو مجموعة)."""
         key = canon(str(title or ""))
         if not key:
             return None
         for gid, group_title in list(self.order_group_names.items()):
-            try:
-                if canon(group_title) == key and self.order_tree.exists(gid):
-                    return gid
-            except Exception:
-                continue
+            if canon(group_title) == key:
+                return gid
         return None
 
+    def _order_group_exists(self, gid) -> bool:
+        return gid in self.order_group_names and bool(self._order_rows.get(gid))
+
     def _order_create_group(self, title: str, open_group: bool = False):
-        """إنشاء رأس مجموعة جديدة في جدول الطلب."""
+        """إنشاء مجموعة جديدة في طلب التسجيل (سجل وحدة أو سجل مجموعة/panel)."""
         self._order_seq += 1
         gid = f"g{self._order_seq}"
-        self.order_tree.insert(
-            "", "end", iid=gid, text=title, open=open_group, tags=("group",),
-            values=("", "", "", ""),
-        )
         self.order_group_names[gid] = title
+        self._order_rows[gid] = []
         return gid
 
     def _order_group_for_unit(self, unit: str):
@@ -5785,7 +5569,7 @@ class CBCApp(ctk.CTk):
         gid = self._find_order_group_by_title(unit)
         if gid:
             return gid
-        return self._order_create_group(unit, open_group=True)
+        return self._order_create_group(unit)
 
     @staticmethod
     def _catalog_item_for_name(name: str) -> dict:
@@ -5798,7 +5582,417 @@ class CBCApp(ctk.CTk):
                 return dict(item)
         return {}
 
-    def _order_add_catalog_item(self, item: dict) -> bool:
+    # ---------- واجهة صندوق الطلب: تبويبات الوحدات + أزرار التحاليل ----------
+    @staticmethod
+    def _order_wrap_button_text(text: str, max_chars: int = 28) -> str:
+        """تقسيم أسماء التحاليل الطويلة إلى سطرين داخل زر الشبكة."""
+        value = " ".join(str(text or "").split())
+        if len(value) <= max_chars:
+            return value
+        lines, current = [], ""
+        for word in value.split(" "):
+            if not current:
+                current = word
+            elif len(current) + 1 + len(word) <= max_chars:
+                current += " " + word
+            else:
+                lines.append(current)
+                current = word
+        if current:
+            lines.append(current)
+        if len(lines) > 2:
+            lines = lines[:2]
+            lines[-1] = lines[-1][: max(1, max_chars - 1)].rstrip() + "…"
+        return "\n".join(lines)
+
+    def _order_style_item_button(self, btn, selected: bool):
+        """تلوين نص زر التحليل بالأزرق عند تحديده (وإعادته للون العادي عند الإلغاء)."""
+        if btn is None:
+            return
+        try:
+            if isinstance(btn, ctk.CTkButton):
+                btn.configure(
+                    text_color=("#4DA3FF" if selected else "#E6E6E6"),
+                    border_color=("#4DA3FF" if selected else "#3D4652"),
+                    fg_color=("#243B53" if selected else "#2B323B"),
+                    hover_color=("#2D4A66" if selected else "#3A4450"),
+                )
+            else:
+                btn.configure(
+                    fg=("#4DA3FF" if selected else "#E6E6E6"),
+                    activeforeground=("#8CC2FF" if selected else "#FFFFFF"),
+                    bg=("#243B53" if selected else "#2B323B"),
+                    activebackground=("#2D4A66" if selected else "#3A4450"),
+                    highlightbackground=("#4DA3FF" if selected else "#3D4652"),
+                    highlightcolor=("#4DA3FF" if selected else "#3D4652"),
+                )
+        except Exception:
+            pass
+
+    def _order_units(self) -> list:
+        """كل صفحات الوحدات التي تظهر تبويباتها أعلى صندوق الطلب."""
+        return list(UNIT_NAMES) if UNIT_NAMES else ["Other"]
+
+    def _order_is_panel_group(self, gid) -> bool:
+        title = str(self.order_group_names.get(gid, "") or "")
+        return sheet_kind(title)[0] == "panel"
+
+    def _order_unit_of_group(self, gid) -> str:
+        title = str(self.order_group_names.get(gid, "") or "")
+        return record_unit(title) or title or "Other"
+
+    def _order_items_for_unit(self, unit: str) -> list:
+        """عناصر الوحدة المعروضة: صف لكل تحليل فردي، وزر واحد لكل مجموعة (panel)."""
+        items = []
+        for gid, title in self.order_group_names.items():
+            rows = self._order_rows.get(gid) or []
+            if not rows:
+                continue
+            if self._order_unit_of_group(gid) != unit:
+                continue
+            if self._order_is_panel_group(gid):
+                items.append(("panel", gid, title))
+            else:
+                for row in rows:
+                    items.append(("row", gid, row))
+        return items
+
+    def _order_unit_item_count(self, unit: str) -> int:
+        return len(self._order_items_for_unit(unit))
+
+    def _order_find_single_row(self, unit: str, name: str):
+        """إرجاع (gid، الصف) للتحليل الفردي المحدد داخل مجموعة وحدة معينة."""
+        gid = self._find_order_group_by_title(unit)
+        if not gid or self._order_is_panel_group(gid):
+            return None, None
+        key = canon(name)
+        if not key:
+            return None, None
+        for row in self._order_rows.get(gid) or []:
+            if canon(row.get("name", "")) == key:
+                return gid, row
+        return None, None
+
+    def _order_panel_group(self, name: str):
+        """إرجاع gid مجموعة (panel) محددة بالاسم إن كانت مضافة للطلب."""
+        gid = self._find_order_group_by_title(name)
+        if gid and self._order_is_panel_group(gid) and self._order_rows.get(gid):
+            return gid
+        return None
+
+    def _order_catalog_for_unit(self, unit: str) -> list:
+        """كل تحاليل الوحدة (الفردية والمجموعات) لعرضها كأزرار في تبويب الوحدة."""
+        items: list = []
+        seen: set = set()
+        for raw in all_library_items():
+            item = dict(raw)
+            kind = "panel" if str(item.get("kind") or "single") == "panel" else "single"
+            section = str(item.get("section") or "").strip()
+            item_unit = section if section in UNIT_NAMES else (record_unit(section) or "Other")
+            if item_unit not in UNIT_NAMES:
+                item_unit = "Other"
+            if item_unit != unit:
+                continue
+            name = str(item.get("name") or "").strip()
+            key = (kind, canon(name))
+            if not key[1] or key in seen:
+                continue
+            seen.add(key)
+            item["name"] = name
+            item["kind"] = kind
+            item["section"] = unit
+            items.append((kind, item))
+        # إظهار أي تحاليل موجودة في الطلب وليست في سجل التحاليل الحالي (مثل تحليل مخصص حُذف من السجل)
+        for gid, title in list(self.order_group_names.items()):
+            if not self._order_rows.get(gid) or self._order_unit_of_group(gid) != unit:
+                continue
+            if self._order_is_panel_group(gid):
+                key = ("panel", canon(title))
+                if key not in seen:
+                    seen.add(key)
+                    items.append(("panel", {
+                        "name": title, "kind": "panel", "section": unit,
+                    }))
+            else:
+                for row in self._order_rows.get(gid) or []:
+                    name = str(row.get("name") or "").strip()
+                    key = ("single", canon(name))
+                    if not key[1] or key in seen:
+                        continue
+                    seen.add(key)
+                    items.append(("single", {
+                        "name": name, "kind": "single", "section": unit,
+                        "ref": row.get("ref", ""), "unit": row.get("unit", ""),
+                        "price": row.get("price", ""),
+                    }))
+        # الترتيب الافتراضي عند ظهور الوحدة: الأكثر استخدامًا أولًا، ثم أبجديًا عند التساوي
+        usage = load_test_usage()
+        items.sort(
+            key=lambda pair: (
+                -int(usage.get(canon(pair[1].get("name", "")), 0)),
+                canon(pair[1].get("name", "")),
+            )
+        )
+        return items
+
+    def _order_has_groups(self) -> bool:
+        return any(self._order_rows.get(gid) for gid in self.order_group_names)
+
+    def _order_selected_count(self) -> int:
+        valid_tids = {
+            row.get("tid") for rows in self._order_rows.values() for row in rows
+        }
+        valid_rows = len(self._order_selected_rows & valid_tids)
+        valid_panels = sum(
+            1 for gid in self._order_selected_panels
+            if self._order_group_exists(gid) and self._order_is_panel_group(gid)
+        )
+        return valid_rows + valid_panels
+
+    def _order_select_unit(self, unit: str):
+        if unit not in self._order_units():
+            return
+        self._order_active_unit = unit
+        self._order_refresh_ui(preferred_unit=unit)
+
+    def _on_reg_unit_combo_changed(self, value=None):
+        """مزامنة التبويب النشط مع قائمة الوحدة أعلى صفحة التسجيل."""
+        unit = str(value or "").strip()
+        if unit in self._order_units():
+            self._order_select_unit(unit)
+
+    def _order_tab_label(self, unit: str) -> str:
+        count = self._order_unit_item_count(unit)
+        return f"{unit} ({count})" if count else unit
+
+    def _order_update_unit_tab_label(self, unit: str):
+        btn = self._order_tab_buttons.get(unit)
+        if btn is None:
+            return
+        try:
+            btn.configure(text=self._order_tab_label(unit))
+        except Exception:
+            pass
+
+    def _order_render_tabs(self, units: list, active: str):
+        # تُبنى أزرار التبويبات مرة واحدة ثم يُحدَّث شكلها/نصها فقط (بدون إعادة إنشاء)
+        if set(self._order_tab_buttons.keys()) != set(units):
+            for widget in list(self._order_tabs_frame.winfo_children()):
+                try:
+                    widget.destroy()
+                except Exception:
+                    pass
+            self._order_tab_buttons = {}
+            columns = 5
+            for col in range(columns):
+                self._order_tabs_frame.grid_columnconfigure(col, weight=1, uniform="order_tab_cols")
+            for idx, unit in enumerate(units):
+                row, col = divmod(idx, columns)
+                btn = ctk.CTkButton(
+                    self._order_tabs_frame,
+                    text=unit,
+                    height=26,
+                    corner_radius=4,
+                    border_width=1,
+                    font=F(9, True),
+                    command=lambda u=unit: self._order_select_unit(u),
+                )
+                btn.grid(row=row, column=col, sticky="ew", padx=2, pady=1)
+                self._order_tab_buttons[unit] = btn
+        for unit, btn in self._order_tab_buttons.items():
+            is_active = unit == active
+            try:
+                btn.configure(
+                    text=self._order_tab_label(unit),
+                    border_color=("#4DA3FF" if is_active else "#3D4652"),
+                    fg_color=("#1F4E78" if is_active else "#2A3038"),
+                    hover_color=("#275F8F" if is_active else "#363E49"),
+                    text_color=("#FFFFFF" if is_active else "#C9D1D9"),
+                )
+            except Exception:
+                pass
+
+    def _order_scroll_to_top(self):
+        """إرجاع صندوق التحاليل إلى أعلى القائمة عند تغيير الوحدة أو إعادة العرض."""
+        canvas = getattr(self._order_scroll, "_parent_canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+        def reset_after_layout():
+            try:
+                if not canvas.winfo_exists():
+                    return
+                bbox = canvas.bbox("all")
+                if bbox:
+                    canvas.configure(scrollregion=bbox)
+                canvas.yview_moveto(0.0)
+            except Exception:
+                pass
+
+        try:
+            self.after_idle(reset_after_layout)
+        except Exception:
+            pass
+
+    def _order_render_content(self, unit: str):
+        self._order_scroll_to_top()
+        for widget in list(self._order_scroll.winfo_children()):
+            try:
+                widget.destroy()
+            except Exception:
+                pass
+        self._order_row_buttons = {}
+        self._order_panel_buttons = {}
+        self._order_rows_by_tid = {}
+        self._order_catalog_buttons = {}
+        columns = 5
+        for col in range(columns):
+            self._order_scroll.grid_columnconfigure(col, weight=1, uniform="order_item_cols")
+        items = self._order_catalog_for_unit(unit) if unit else []
+        if not items:
+            ctk.CTkLabel(
+                self._order_scroll,
+                text=T("لا توجد تحاليل في هذه الوحدة."),
+                font=F(12), text_color="#8A94A6", justify="center",
+            ).grid(row=0, column=0, columnspan=columns, padx=20, pady=60, sticky="nsew")
+            return
+        # معرفة التحاليل المختارة حاليًا في الطلب (الفردية داخل مجموعة الوحدة، والمجموعات في مجموعات مستقلة)
+        gid_unit = self._find_order_group_by_title(unit)
+        unit_rows_by_key: dict = {}
+        if gid_unit and not self._order_is_panel_group(gid_unit):
+            for test_row in self._order_rows.get(gid_unit) or []:
+                unit_rows_by_key[canon(test_row.get("name", ""))] = test_row
+        panel_groups_by_key: dict = {}
+        for gid, title in list(self.order_group_names.items()):
+            if self._order_is_panel_group(gid) and self._order_rows.get(gid):
+                panel_groups_by_key[canon(title)] = gid
+        for idx, (kind, item) in enumerate(items):
+            row, col = divmod(idx, columns)
+            name = str(item.get("name") or "").strip()
+            key = canon(name)
+            gid = None
+            tid = None
+            if kind == "panel":
+                gid = panel_groups_by_key.get(key)
+                selected = gid is not None
+            else:
+                test_row = unit_rows_by_key.get(key)
+                selected = test_row is not None
+                if test_row is not None:
+                    tid = test_row.get("tid")
+                    gid = gid_unit
+                    self._order_rows_by_tid[tid] = (gid, test_row)
+            # نستخدم tk.Button العادي لأنه أخف بكثير من CTkButton عند تحديث عشرات الأزرار
+            btn = tk.Button(
+                self._order_scroll,
+                text=self._order_wrap_button_text(name, max_chars=24),
+                font=FT(9, True),
+                justify="center",
+                anchor="center",
+                padx=4, pady=2,
+                relief="flat", overrelief="flat", bd=0,
+                highlightthickness=1,
+                cursor="hand2", takefocus=False,
+                command=lambda k=kind, it=dict(item): self._order_toggle_catalog_item(k, it),
+            )
+            self._order_style_item_button(btn, selected)
+            self._order_catalog_buttons[(kind, key)] = btn
+            if selected:
+                if kind == "panel" and gid:
+                    self._order_panel_buttons[gid] = btn
+                elif kind == "single" and tid:
+                    self._order_row_buttons[tid] = btn
+            btn.grid(row=row, column=col, sticky="nsew", padx=2, pady=2)
+
+    def _order_refresh_ui(self, preferred_unit: str = ""):
+        if not hasattr(self, "_order_tabs_frame") or not hasattr(self, "_order_scroll"):
+            return
+        units = self._order_units()
+        unit = preferred_unit if preferred_unit in units else getattr(self, "_order_active_unit", "")
+        if unit not in units:
+            unit = units[0] if units else ""
+        self._order_active_unit = unit
+        if unit:
+            try:
+                if self.reg_unit_var.get() != unit:
+                    self.reg_unit_var.set(unit)
+            except Exception:
+                pass
+        self._order_render_tabs(units, unit)
+        self._order_render_content(unit)
+
+    def _order_toggle_catalog_item(self, kind: str, item: dict):
+        """تحديد/إلغاء تحديد زر تحليل من تبويب الوحدة.
+
+        التحديد يعني إضافة التحليل إلى الطلب (نص الزر أزرق)، وإلغاء التحديد يحذفه من الطلب.
+        يتم تحديث زر التحليل فقط دون إعادة بناء كل أزرار الوحدة (سريع).
+        """
+        name = str(item.get("name") or "").strip()
+        if not name:
+            return
+        section = str(item.get("section") or "").strip()
+        unit = section if section in UNIT_NAMES else (record_unit(section) or self._order_active_unit)
+        if unit not in UNIT_NAMES:
+            unit = self._order_active_unit
+        key = canon(name)
+        btn = self._order_catalog_buttons.get((kind, key))
+
+        def set_status(message):
+            try:
+                self.order_status_lbl.configure(text=T(message))
+            except Exception:
+                pass
+
+        if kind == "panel":
+            gid = self._order_panel_group(name)
+            if gid:
+                self._order_drop_group(gid)
+                self._order_panel_buttons.pop(gid, None)
+                self._order_style_item_button(btn, False)
+                self._order_update_unit_tab_label(unit)
+                set_status(f"تم إلغاء تحديد المجموعة: {name}")
+                return
+            add_item = dict(item)
+            add_item["kind"] = "panel"
+            add_item["section"] = unit
+            if self._order_add_catalog_item(add_item, refresh=False):
+                pgid = self._order_panel_group(name)
+                if pgid:
+                    self._order_panel_buttons[pgid] = btn
+                self._order_style_item_button(btn, True)
+                self._order_update_unit_tab_label(unit)
+            return
+
+        gid, test_row = self._order_find_single_row(unit, name)
+        if test_row is not None:
+            try:
+                self._order_rows.get(gid, []).remove(test_row)
+            except ValueError:
+                pass
+            tid = test_row.get("tid")
+            self._order_selected_rows.discard(tid)
+            self._order_row_buttons.pop(tid, None)
+            if not self._order_rows.get(gid):
+                self._order_drop_group(gid)
+            self._order_style_item_button(btn, False)
+            self._order_update_unit_tab_label(unit)
+            set_status(f"تم إلغاء تحديد التحليل: {name}")
+            return
+        add_item = dict(item)
+        add_item["kind"] = "single"
+        add_item["section"] = unit
+        if self._order_add_catalog_item(add_item, refresh=False):
+            gid2, added_row = self._order_find_single_row(unit, name)
+            if added_row is not None:
+                self._order_row_buttons[added_row.get("tid")] = btn
+            self._order_style_item_button(btn, True)
+            self._order_update_unit_tab_label(unit)
+
+    def _order_add_catalog_item(self, item: dict, refresh: bool = True) -> bool:
         """إضافة تحليل فردي أو مجموعة من كتالوج التحاليل إلى طلب التسجيل.
 
         الفردي يُضاف إلى سجل وحدته، والمجموعة تُحفظ في رأس مجموعة مستقل.
@@ -5808,13 +6002,18 @@ class CBCApp(ctk.CTk):
             return False
         kind = str(item.get("kind") or "single")
         section = str(item.get("section") or "").strip() or self.reg_unit_var.get().strip()
+        if section not in UNIT_NAMES:
+            section = record_unit(section) or section
 
         if kind == "panel":
-            gid = self._find_order_group_by_title(name)
+            gid = self._order_panel_group(name) or self._find_order_group_by_title(name)
             if gid:
-                self.order_tree.item(gid, open=True)
-                self.order_tree.selection_set(gid)
-                self.order_tree.see(gid)
+                if self._order_rows.get(gid):
+                    self._order_selected_panels.add(gid)
+                self._order_focus_gid = gid
+                unit = record_unit(name) or section
+                if refresh:
+                    self._order_refresh_ui(preferred_unit=unit)
                 self.order_status_lbl.configure(
                     text=T(f"المجموعة موجودة بالفعل في الطلب: {name}")
                 )
@@ -5825,14 +6024,17 @@ class CBCApp(ctk.CTk):
                     text=T(f"لا توجد تحاليل فرعية محفوظة للمجموعة: {name}")
                 )
                 return False
-            gid = self._order_create_group(name, open_group=False)
+            gid = self._order_create_group(name)
             for row in rows:
                 self._order_insert_test(
-                    gid, row.get("name", ""), row.get("ref", ""), row.get("unit", ""), ""
+                    gid, row.get("name", ""), row.get("ref", ""), row.get("unit", ""), "",
+                    selected=False,
                 )
-            self.order_tree.selection_set(gid)
-            self.order_tree.see(gid)
+            self._order_selected_panels.add(gid)
+            self._order_focus_gid = gid
             unit = record_unit(name) or section
+            if refresh:
+                self._order_refresh_ui(preferred_unit=unit)
             self.order_status_lbl.configure(
                 text=T(
                     f"تمت إضافة المجموعة: {name} ({len(rows)} تحليل - وحدة {unit}) "
@@ -5840,17 +6042,18 @@ class CBCApp(ctk.CTk):
                 )
             )
             self.log(f"تمت إضافة مجموعة الطلب '{name}' إلى وحدة {unit} ({len(rows)} تحليل).")
+            bump_test_usage(name)
             return True
 
         # تحليل فردي: لا يُضاف أبدًا إلى رأس مجموعة، بل إلى سجل الوحدة.
         gid = self._order_group_for_unit(section)
         existing = {
-            canon(self.order_tree.item(child, "text"))
-            for child in self.order_tree.get_children(gid)
+            canon(row.get("name", "")) for row in (self._order_rows.get(gid) or [])
         }
         if canon(name) in existing:
-            self.order_tree.selection_set(gid)
-            self.order_tree.see(gid)
+            self._order_focus_gid = gid
+            if refresh:
+                self._order_refresh_ui(preferred_unit=self._order_unit_of_group(gid))
             self.order_status_lbl.configure(
                 text=T(f"التحليل موجود بالفعل في سجل وحدة {section}: {name}")
             )
@@ -5860,207 +6063,169 @@ class CBCApp(ctk.CTk):
             gid, name, ref_val, str(item.get("unit") or ""),
             str(item.get("price") or ""),
         )
-        try:
-            self.order_tree.item(gid, open=True)
-            self.order_tree.selection_set(gid)
-            children = self.order_tree.get_children(gid)
-            if children:
-                self.order_tree.see(children[-1])
-        except Exception:
-            pass
+        self._order_focus_gid = gid
+        unit = self._order_unit_of_group(gid)
+        if refresh:
+            self._order_refresh_ui(preferred_unit=unit)
         self.order_status_lbl.configure(
-            text=T(f"تمت إضافة {name} إلى سجل وحدة {section}.")
+            text=T(f"تمت إضافة {name} إلى سجل وحدة {unit}.")
         )
-        self.log(f"تمت إضافة التحليل '{name}' إلى طلب وحدة {section}.")
+        self.log(f"تمت إضافة التحليل '{name}' إلى طلب وحدة {unit}.")
+        bump_test_usage(name)
         return True
 
-    def _order_insert_test(self, group_iid, name, ref="", unit="", price="", checked=False):
+    def _order_insert_test(self, group_iid, name, ref="", unit="", price="", selected=True):
         name = str(name or "").strip()
-        if not name or not self.order_tree.exists(group_iid):
+        if not name or group_iid not in self._order_rows:
             return
-        self.order_tree.insert(
-            group_iid, "end", text=name,
-            values=(
-                "☑" if checked else "☐",
-                str(ref or "").strip(), str(unit or "").strip(), str(price or "").strip(),
-            ),
-            tags=("test",),
-        )
-
-    def _on_order_tree_click(self, event):
-        """تبديل مربع التحديد عند النقر على عمود «تحديد» بجانب أي تحليل."""
-        try:
-            if self.order_tree.identify_region(event.x, event.y) != "cell":
-                return None
-            if self.order_tree.identify_column(event.x) != "#1":
-                return None
-            iid = self.order_tree.identify_row(event.y)
-            if not iid or not self.order_tree.parent(iid):
-                return None
-            values = list(self.order_tree.item(iid, "values"))
-            if len(values) < 4:
-                values = (values + ["", "", "", ""])[:4]
-            values[0] = "☐" if values[0] == "☑" else "☑"
-            self.order_tree.item(iid, values=values)
-            if values[0] == "☑":
-                self.order_tree.selection_add(iid)
-            else:
-                self.order_tree.selection_remove(iid)
-            return "break"
-        except Exception:
-            return None
-
-    def _order_add_test(self):
-        """إضافة تحليل مكتوب يدويًا إلى طلب التسجيل.
-
-        إن طابق اسمًا في الكتالوج يُضاف إلى سجل وحدته (أو كمجموعة مستقلة)،
-        وإلا يُضاف كتحليل فردي إلى سجل الوحدة المحددة في صفحة التسجيل.
-        """
-        name = self.order_name_entry.get().strip()
-        if not name:
-            messagebox.showwarning(T("تنبيه"), T("اكتب اسم التحليل أولًا."), parent=self)
-            try:
-                self.order_name_entry.focus_set()
-            except Exception:
-                pass
-            return
-        ref_val = self.order_ref_entry.get().strip()
-        unit_val = self.order_unit_entry.get().strip()
-        price_val = self.order_price_entry.get().strip()
-        fallback_unit = ""
-        try:
-            fallback_unit = str(self.reg_unit_var.get() or "").strip()
-        except Exception:
-            fallback_unit = ""
-        item = self._catalog_item_for_name(name) or {
+        self._order_row_seq += 1
+        row = {
+            "tid": f"r{self._order_row_seq}",
             "name": name,
-            "kind": "single",
-            "section": fallback_unit or (UNIT_NAMES[0] if UNIT_NAMES else "Other"),
-            "ref": "",
-            "ref_male": "",
-            "unit": "",
-            "price": "",
+            "ref": str(ref or "").strip(),
+            "unit": str(unit or "").strip(),
+            "price": str(price or "").strip(),
         }
-        # القيم المكتوبة يدويًا لها الأولوية على قيم الكتالوج
-        if ref_val:
-            item["ref"] = ref_val
-        if unit_val:
-            item["unit"] = unit_val
-        if price_val:
-            item["price"] = price_val
-        if item.get("kind") == "single" and fallback_unit and not item.get("section"):
-            item["section"] = fallback_unit
-        if not self._order_add_catalog_item(item):
-            return
-        for entry in (self.order_name_entry, self.order_ref_entry,
-                      self.order_unit_entry, self.order_price_entry):
-            try:
-                entry.delete(0, "end")
-                self._restore_placeholder(entry)
-            except Exception:
-                pass
-        try:
-            self.order_name_entry.focus_set()
-        except Exception:
-            pass
-        self.order_status_lbl.configure(text=T(f"تمت إضافة التحليل: {name}"))
+        self._order_rows[group_iid].append(row)
+        if selected:
+            self._order_selected_rows.add(row["tid"])
 
     def _selected_order_group(self):
-        selection = self.order_tree.selection()
-        if not selection:
-            return None
-        item = selection[0]
-        parent = self.order_tree.parent(item)
-        return parent or item
+        active = getattr(self, "_order_active_unit", "")
+        # 0) آخر تحليل/مجموعة تم تحديدها من الأزرار
+        focus = getattr(self, "_order_focus_gid", "")
+        if focus and self._order_group_exists(focus):
+            return focus
+        # 1) المحدد داخل صفحة الوحدة المعروضة حاليًا
+        for entry in self._order_items_for_unit(active):
+            if entry[0] == "panel" and entry[1] in self._order_selected_panels:
+                return entry[1]
+            if entry[0] == "row" and entry[2].get("tid") in self._order_selected_rows:
+                return entry[1]
+        # 2) أي عنصر محدد في الوحدات الأخرى
+        for unit in self._order_units():
+            if unit == active:
+                continue
+            for entry in self._order_items_for_unit(unit):
+                if entry[0] == "panel" and entry[1] in self._order_selected_panels:
+                    return entry[1]
+                if entry[0] == "row" and entry[2].get("tid") in self._order_selected_rows:
+                    return entry[1]
+        # 3) بدون تحديد: أول مجموعة في الوحدة المعروضة ثم أي مجموعة في الطلب
+        for entry in self._order_items_for_unit(active):
+            return entry[1]
+        for gid in self.order_group_names:
+            if self._order_rows.get(gid):
+                return gid
+        return None
 
     def _order_rows_for_group(self, gid) -> list:
         rows = []
-        for child in self.order_tree.get_children(gid):
-            name = self.order_tree.item(child, "text")
-            values = list(self.order_tree.item(child, "values"))
-            while len(values) < 4:
-                values.append("")
-            # العمود الأول مربع التحديد، ثم المرجع والوحدة والسعر
-            rows.append((name, "", values[1], values[2], values[3]))
+        for row in self._order_rows.get(gid) or []:
+            rows.append((
+                row.get("name", ""), "",
+                row.get("ref", ""), row.get("unit", ""), row.get("price", ""),
+            ))
         return rows
 
     def _order_groups(self) -> list:
-        groups = []
-        for gid in self.order_tree.get_children(""):
-            groups.append((gid, self.order_group_names.get(gid, "")))
-        return groups
+        return [
+            (gid, self.order_group_names.get(gid, ""))
+            for gid in self.order_group_names
+            if self._order_rows.get(gid)
+        ]
 
-    def _order_checked_tests(self) -> list:
-        checked = []
-        for gid in self.order_tree.get_children(""):
-            for child in self.order_tree.get_children(gid):
-                values = list(self.order_tree.item(child, "values"))
-                if values and values[0] == "☑":
-                    checked.append(child)
-        return checked
+    def _order_drop_group(self, gid):
+        """حذف مجموعة من الطلب مع كل بياناتها المرتبطة (بدون حذف سجلات قاعدة البيانات)."""
+        self.order_group_names.pop(gid, None)
+        rows = self._order_rows.pop(gid, None) or []
+        self._order_saved_ids.pop(gid, None)
+        self._order_lab_codes.pop(gid, None)
+        self._order_barcode_printed.discard(gid)
+        self._order_selected_panels.discard(gid)
+        if getattr(self, "_order_focus_gid", "") == gid:
+            self._order_focus_gid = ""
+        for row in rows:
+            self._order_selected_rows.discard(row.get("tid"))
+
+    def _order_find_row(self, tid):
+        for gid, rows in self._order_rows.items():
+            for row in rows:
+                if row.get("tid") == tid:
+                    return gid, row
+        return None
 
     def _order_remove_selected(self):
-        selection = list(self.order_tree.selection())
-        # نضم مربعات التحديد إلى العناصر المظللة حتى يمكن حذف عدة تحاليل مرة واحدة
-        targets = []
-        for iid in selection + self._order_checked_tests():
-            if iid not in targets:
-                targets.append(iid)
-        if not targets:
+        panel_targets = list(self._order_selected_panels)
+        row_targets = list(self._order_selected_rows)
+        if not panel_targets and not row_targets:
             messagebox.showwarning(
                 T("تنبيه"),
-                T("حدد تحليلًا أو أكثر من عمود «تحديد» أو من الجدول لحذفه."),
+                T("حدد تحليلًا أو أكثر بالنقر على أزراره (يتحول النص إلى الأزرق) ثم اضغط «حذف المحدد»."),
                 parent=self,
             )
             return
         removed = 0
-        for iid in targets:
-            if not self.order_tree.exists(iid):
+        for gid in panel_targets:
+            if self._order_group_exists(gid):
+                self._order_drop_group(gid)
+                removed += 1
+            else:
+                self._order_selected_panels.discard(gid)
+        for tid in row_targets:
+            found = self._order_find_row(tid)
+            if found is None:
+                self._order_selected_rows.discard(tid)
                 continue
-            self.order_group_names.pop(iid, None)
-            self._order_saved_ids.pop(iid, None)
-            self.order_tree.delete(iid)
-            removed += 1
-        # إزالة أي معرفات سجلات لمجموعات لم تعد موجودة
-        self._order_saved_ids = {
-            k: v for k, v in self._order_saved_ids.items()
-            if self.order_tree.exists(k)
-        }
-        # حذف رؤوس الوحدات/المجموعات التي فرغت من التحاليل
-        for gid in list(self.order_tree.get_children("")):
+            gid, row = found
             try:
-                if self.order_tree.get_children(gid):
-                    continue
-            except Exception:
-                continue
-            self.order_group_names.pop(gid, None)
-            self._order_saved_ids.pop(gid, None)
-            try:
-                self.order_tree.delete(gid)
-            except Exception:
+                self._order_rows.get(gid, []).remove(row)
+            except ValueError:
                 pass
-        self.order_status_lbl.configure(text=T(f"تم حذف {removed} عنصر من الطلب."))
+            self._order_selected_rows.discard(tid)
+            removed += 1
+        # حذف المجموعات التي فرغت من التحاليل
+        for gid in list(self.order_group_names.keys()):
+            if not self._order_rows.get(gid):
+                self._order_drop_group(gid)
+        # تنظيف أي تحديد لمجموعات/صفوف لم تعد موجودة
+        self._order_selected_panels &= {
+            gid for gid in self.order_group_names if self._order_is_panel_group(gid)
+        }
+        valid_tids = {
+            row.get("tid") for rows in self._order_rows.values() for row in rows
+        }
+        self._order_selected_rows &= valid_tids
+        if getattr(self, "_order_focus_gid", "") and not self._order_group_exists(self._order_focus_gid):
+            self._order_focus_gid = ""
+        self._order_refresh_ui()
+        try:
+            self.order_status_lbl.configure(text=T(f"تم حذف {removed} عنصر من الطلب."))
+        except Exception:
+            pass
 
     def _reset_registration_order(self, message: str = ""):
-        """تفريغ جدول الطلب بالكامل مع مسح حالة الحفظ والمدخلات الجانبية."""
-        if hasattr(self, "order_tree"):
-            for gid in self.order_tree.get_children(""):
-                self.order_tree.delete(gid)
+        """تفريغ طلب التحاليل بالكامل مع مسح حالة الحفظ والتحديد."""
+        # إغلاق نافذة أكواد الباركود لأن الطلب لم يعد موجودًا
+        try:
+            if self._barcode_win is not None and self._barcode_win.winfo_exists():
+                self._barcode_win.destroy()
+        except Exception:
+            pass
+        self._barcode_win = None
         self.order_group_names.clear()
+        self._order_rows.clear()
         self._order_saved_ids.clear()
-        for entry in (
-            getattr(self, "order_name_entry", None),
-            getattr(self, "order_ref_entry", None),
-            getattr(self, "order_unit_entry", None),
-            getattr(self, "order_price_entry", None),
-        ):
-            if entry is None:
-                continue
-            try:
-                entry.delete(0, "end")
-                self._restore_placeholder(entry)
-            except Exception:
-                pass
+        self._order_lab_codes.clear()
+        self._order_barcode_printed.clear()
+        self._order_selected_rows.clear()
+        self._order_selected_panels.clear()
+        self._order_row_buttons.clear()
+        self._order_panel_buttons.clear()
+        self._order_rows_by_tid.clear()
+        self._order_catalog_buttons.clear()
+        self._order_focus_gid = ""
+        self._order_refresh_ui()
         try:
             self.order_status_lbl.configure(text=T(message))
         except Exception:
@@ -6080,13 +6245,173 @@ class CBCApp(ctk.CTk):
             pass
         self._patient_source = "register"
 
+    def _fill_registration_patient(self, patient: dict):
+        """ملء حقول بيانات المريض في صفحة التسجيل من قاموس بيانات محفوظ."""
+        patient = dict(patient or {})
+        for key in (
+            "patient_name", "patient_no", "lab_no", "national_id",
+            "age", "sex", "location", "doctor", "lab_manager",
+        ):
+            entry = (self.reg_entries or {}).get(key)
+            if entry is None:
+                continue
+            value = str(patient.get(key) or "").strip()
+            try:
+                entry.delete(0, "end")
+                if value:
+                    self._set_entry_text(entry, value)
+                else:
+                    self._restore_placeholder(entry)
+            except Exception:
+                pass
+        try:
+            self._sync_reg_sex_from_entry()
+        except Exception:
+            pass
+        self._patient_source = "register"
+
+    def _records_for_same_order(self, rec: dict) -> list:
+        """كل سجلات الطلب المحفوظ معًا (نفس رقم الفاتورة) للسجل المحدد."""
+        records = [rec]
+        patient = dict(rec.get("patient") or {})
+        invoice = str(patient.get("invoice_no") or "").strip()
+        patient_no = str(patient.get("patient_no") or "").strip()
+        if not invoice or not patient_no:
+            return records
+        try:
+            history = self.db.get_patient_history(patient_no)
+        except Exception:
+            history = []
+        sibling_ids = []
+        for row in history:
+            if str(row.get("invoice_no") or "").strip() != invoice:
+                continue
+            try:
+                rid = int(row.get("id") or 0)
+            except Exception:
+                continue
+            if rid > 0 and rid not in sibling_ids:
+                sibling_ids.append(rid)
+        selected_id = int(rec.get("id") or 0)
+        if selected_id and selected_id not in sibling_ids:
+            sibling_ids.append(selected_id)
+        if len(sibling_ids) <= 1:
+            return records
+        try:
+            full_map = self.db.get_reports(sibling_ids)
+        except Exception:
+            full_map = {}
+        ordered = [full_map[rid] for rid in sorted(full_map) if full_map.get(rid)]
+        if not ordered:
+            return records
+        if selected_id and selected_id not in {int(r.get("id") or 0) for r in ordered}:
+            ordered.append(rec)
+        return ordered
+
+    def restore_registration_from_record(self, rec: dict) -> bool:
+        """إرجاع طلب المريض المحفوظ إلى صفحة التسجيل كما بعد الحفظ وقبل التفريغ."""
+        if not rec:
+            return False
+        patient = dict(rec.get("patient") or {})
+        if self._order_has_groups():
+            if not messagebox.askyesno(
+                T("تعديل البيانات"),
+                T("يوجد طلب حالي في صفحة التسجيل. هل تريد استبداله بطلب المريض المحدد؟"),
+                parent=self,
+            ):
+                return False
+        records = self._records_for_same_order(rec)
+        self._reset_registration_order("")
+        self._clear_registration_patient()
+        self._fill_registration_patient(patient)
+        restored_gids = []
+        gid_by_record = {}
+        for full in records:
+            tpl_name = str(full.get("template") or "").strip()
+            rows = full.get("rows") or []
+            kind, panel_name = sheet_kind(tpl_name)
+            if kind == "panel":
+                title = panel_name or tpl_name or "Panel"
+                existing = self._find_order_group_by_title(title)
+                if existing and self._order_is_panel_group(existing):
+                    gid = existing
+                else:
+                    gid = self._order_create_group(title)
+                current_names = {
+                    canon(r.get("name", "")) for r in (self._order_rows.get(gid) or [])
+                }
+                for row in rows:
+                    vals = (list(row) + ["", "", "", "", ""])[:5]
+                    name = str(vals[0] or "").strip()
+                    if not name or canon(name) in current_names:
+                        continue
+                    self._order_insert_test(
+                        gid, name, vals[2], vals[3], vals[4], selected=False
+                    )
+                    current_names.add(canon(name))
+                self._order_selected_panels.add(gid)
+            else:
+                unit = record_unit(tpl_name) or tpl_name or (
+                    UNIT_NAMES[0] if UNIT_NAMES else "Other"
+                )
+                gid = self._order_group_for_unit(unit)
+                current_names = {
+                    canon(r.get("name", "")) for r in (self._order_rows.get(gid) or [])
+                }
+                for row in rows:
+                    vals = (list(row) + ["", "", "", "", ""])[:5]
+                    name = str(vals[0] or "").strip()
+                    if not name or canon(name) in current_names:
+                        continue
+                    self._order_insert_test(gid, name, vals[2], vals[3], vals[4])
+                    current_names.add(canon(name))
+            rid = int(full.get("id") or 0)
+            if rid:
+                self._order_saved_ids[gid] = rid
+                gid_by_record[rid] = gid
+            code = str((full.get("patient") or {}).get("lab_no") or "").strip()
+            if code:
+                self._order_lab_codes[gid] = code
+            restored_gids.append(gid)
+        try:
+            selected_rid = int(rec.get("id") or 0)
+        except Exception:
+            selected_rid = 0
+        target_gid = gid_by_record.get(selected_rid) or (restored_gids[0] if restored_gids else "")
+        self._order_focus_gid = target_gid
+        preferred = self._order_unit_of_group(target_gid) if target_gid else (
+            UNIT_NAMES[0] if UNIT_NAMES else ""
+        )
+        self._order_active_unit = preferred
+        self._order_refresh_ui(preferred_unit=preferred)
+        patient_label = patient.get("patient_name") or patient.get("patient_no") or "-"
+        try:
+            self.order_status_lbl.configure(
+                text=T(f"تم تحميل طلب المريض: {patient_label} — عدّل البيانات ثم اضغط «حفظ الطلب».")
+            )
+        except Exception:
+            pass
+        try:
+            self.main_tabs.set(self.register_tab_name)
+        except Exception:
+            pass
+        try:
+            self._on_main_tab_changed()
+        except Exception:
+            pass
+        self.log(
+            f"تم فتح طلب المريض '{patient_label}' في صفحة التسجيل لتعديل البيانات "
+            f"({len(restored_gids)} مجموعة/وحدة، السجل رقم {rec.get('id', '-')})."
+        )
+        return True
+
     def _clear_registration_order(self):
-        if not self.order_tree.get_children(""):
+        if not self._order_has_groups():
             self._reset_registration_order("")
             self._clear_registration_patient()
             messagebox.showinfo(
                 T("تفريغ الطلب"),
-                T("جدول الطلب فارغ بالفعل، وتم تفريغ بيانات المريض."),
+                T("صندوق التحاليل فارغ بالفعل، وتم تفريغ بيانات المريض."),
                 parent=self,
             )
             return
@@ -6098,6 +6423,170 @@ class CBCApp(ctk.CTk):
             return
         self._reset_registration_order("تم تفريغ الطلب وبيانات المريض.")
         self._clear_registration_patient()
+
+    # ---------- باركود الوحدات: كود مستقل لكل وحدة/مجموعة ----------
+    def _barcode_plan_groups(self) -> list:
+        """مجموعات الطلب التي تحتوي تحاليل فعلية (وحدة أو مجموعة)."""
+        return self._order_groups()
+
+    def _generate_lab_code(self, reserved=None) -> str:
+        """حجز كود باركود/رقم معمل فريد مطلقًا من قاعدة البيانات المشتركة.
+
+        الحجز يتم داخل معاملة كتابة فورية (BEGIN IMMEDIATE) في جدول lab_codes،
+        لذلك لا يمكن لجهازين أو نافذتين الحصول على الكود نفسه، ولا يُعاد استخدام
+        أي كود حتى لو حُذف السجل أو أُعيد إنشاء ملف العداد المحلي.
+        """
+        try:
+            import lab_barcode as barcode_mod
+        except Exception as exc:
+            self.log(f"تعذر توليد باركود تلقائي (وحدة الباركود غير متاحة): {exc}")
+            return ""
+        used = {
+            str(code).strip() for code in (reserved or []) if str(code).strip()
+        }
+        prefix = barcode_mod.current_prefix()
+        try:
+            code = self.db.reserve_lab_code(prefix=prefix, extra_used=used)
+        except Exception as exc:
+            self.log(f"تعذر حجز كود باركود فريد: {exc}")
+            return ""
+        # مواءمة العداد المحلي مع آخر رقم محجوز في القاعدة (للتوافق مع أي استخدام قديم)
+        try:
+            barcode_mod.bump_counter(prefix, barcode_mod.code_seq(code, prefix))
+        except Exception:
+            pass
+        return code
+
+    def _apply_order_lab_codes(self, codes: dict):
+        """تحديث أكواد وحدات الطلب بعد الطباعة من نافذة الباركود."""
+        if not isinstance(codes, dict):
+            return
+        for gid, code in codes.items():
+            try:
+                if self._order_group_exists(gid):
+                    self._order_lab_codes[gid] = str(code)
+            except Exception:
+                continue
+        if self._order_lab_codes:
+            summary = " | ".join(
+                f"{self.order_group_names.get(gid, '-')}: {code}"
+                for gid, code in self._order_lab_codes.items()
+                if self._order_group_exists(gid)
+            )
+            try:
+                self.order_status_lbl.configure(text=T(f"أكواد الوحدات — {summary}"))
+            except Exception:
+                pass
+
+    def _on_order_label_printed(self, gid, code: str):
+        """تسجيل أن ملصق هذه المجموعة طُبع فعليًا مع حفظ كودها الفريد."""
+        text = str(code or "").strip()
+        if text:
+            self._order_lab_codes[gid] = text
+        self._order_barcode_printed.add(gid)
+
+    def _on_barcode_window_closed(self):
+        self._barcode_win = None
+
+    def print_order_barcodes(self):
+        """فتح واجهة طباعة الملصقات ببيانات المريض ووحدات الطلب الحالية."""
+        groups = self._barcode_plan_groups()
+        if not groups:
+            messagebox.showwarning(
+                T("طباعة كود"),
+                T("أضف تحليلًا واحدًا على الأقل إلى الطلب أولًا."),
+                parent=self,
+            )
+            return
+
+        patient = self._collect_registration_patient()
+        patient_name = str(patient.get("patient_name") or "").strip()
+        patient_no = str(patient.get("patient_no") or "").strip()
+        if not patient_name:
+            messagebox.showwarning(
+                T("طباعة كود"),
+                T("يجب كتابة اسم المريض قبل طباعة الكود."),
+                parent=self,
+            )
+            try:
+                self.reg_entries["patient_name"].focus_set()
+            except Exception:
+                pass
+            return
+        if not patient_no:
+            messagebox.showwarning(
+                T("طباعة كود"),
+                T("يجب كتابة رقم المريض قبل طباعة الكود؛ فهو الذي يُطبع على الملصق."),
+                parent=self,
+            )
+            try:
+                self.reg_entries["patient_no"].focus_set()
+            except Exception:
+                pass
+            return
+
+        payload = []
+        for gid, title in groups:
+            test_names = [
+                str(row.get("name") or "").strip()
+                for row in (self._order_rows.get(gid) or [])
+                if str(row.get("name") or "").strip()
+            ]
+            payload.append({
+                "gid": gid,
+                "title": title,
+                "unit": record_unit(title) or title,
+                "tests": test_names,
+            })
+        codes = {
+            gid: code for gid, code in self._order_lab_codes.items()
+            if self._order_group_exists(gid)
+        }
+        try:
+            from lab_barcode_ui import BarcodeLabelWindow
+        except Exception as exc:
+            messagebox.showerror(
+                T("طباعة كود"),
+                T(f"تعذر تحميل واجهة الباركود:\n{exc}"),
+                parent=self,
+            )
+            return
+
+        win = self._barcode_win
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.refresh_data(
+                        patient, payload, codes,
+                        printed_gids=self._order_barcode_printed,
+                    )
+                    win.deiconify()
+                    win.lift()
+                    win.focus_force()
+                    return
+            except Exception:
+                self._barcode_win = None
+        try:
+            self._barcode_win = BarcodeLabelWindow(
+                self,
+                patient=patient,
+                groups=payload,
+                codes=codes,
+                printed_gids=self._order_barcode_printed,
+                code_allocator=self._generate_lab_code,
+                on_codes_changed=self._apply_order_lab_codes,
+                on_label_printed=self._on_order_label_printed,
+                on_status=self.log,
+                on_close=self._on_barcode_window_closed,
+                tr=T,
+            )
+        except Exception as exc:
+            self._barcode_win = None
+            messagebox.showerror(
+                T("خطأ"),
+                T(f"تعذر فتح واجهة طباعة الباركود:\n{exc}"),
+                parent=self,
+            )
 
     def _collect_registration_patient(self) -> dict:
         user = self.current_user or {}
@@ -6143,19 +6632,47 @@ class CBCApp(ctk.CTk):
         patient = patient or self._collect_registration_patient()
         username = (self.current_user or {}).get("username", "")
         rid = self._order_saved_ids.get(gid)
+
+        # رقم المعمل خاص بكل وحدة/مجموعة: كود الباركود المطبوع لها إن وُجد
+        existing_lab = ""
+        if rid:
+            try:
+                rec = self.db.get_report(rid)
+                existing_lab = str(
+                    ((rec or {}).get("patient") or {}).get("lab_no") or ""
+                ).strip()
+            except Exception:
+                existing_lab = ""
+        # كود فريد لكل وحدة/مجموعة على حدة، ولا يُشارك بين مجموعات الطلب نفسه
+        # ولا مع أي مريض آخر؛ لا يُستخدم رقم المعمل المكتوب يدويًا كباركود مشترك.
+        code = str(self._order_lab_codes.get(gid) or "").strip()
+        if not code and existing_lab:
+            code = existing_lab
+        if not code:
+            code = self._generate_lab_code(
+                reserved=set(self._order_lab_codes.values())
+            )
+        if not code:
+            raise ValueError("تعذر حجز كود باركود فريد لهذا السجل (قاعدة البيانات مشغولة).")
+        self._order_lab_codes[gid] = code
+        group_patient = dict(patient)
+        group_patient["lab_no"] = code
+
         if rid:
             if self._report_has_results(rid):
                 raise ValueError(
                     "هذا السجل يحتوي نتائج مسجلة بالفعل؛ افتحه من سجل البيانات للتعديل."
                 )
-            self.db.update_report(rid, patient, rows, tpl_name or "تحاليل إضافية", username=username)
+            self.db.update_report(
+                rid, group_patient, rows, tpl_name or "تحاليل إضافية", username=username
+            )
             return rid
         # سجل جديد: نولّد رقم فاتورة كما في الحفظ العادي (تحديث السجل يحافظ على فاتورته)
-        patient = dict(patient)
         if not patient.get("invoice_no"):
             patient["invoice_no"] = self._generate_invoice_no()
+        group_patient["invoice_no"] = patient["invoice_no"]
         rid = self.db.save_report(
-            patient, rows, tpl_name or "تحاليل إضافية",
+            group_patient, rows, tpl_name or "تحاليل إضافية",
             datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
         self._order_saved_ids[gid] = rid
@@ -6228,7 +6745,7 @@ class CBCApp(ctk.CTk):
         gid = self._selected_order_group()
         if not gid:
             messagebox.showwarning(
-                T("تنبيه"), T("اختر سجل الوحدة أو المجموعة المطلوب من جدول الطلب أولًا."), parent=self
+                T("تنبيه"), T("اختر تحليلًا من صندوق التحاليل (انقر على زر التحليل ليصبح نصه أزرق) أولًا."), parent=self
             )
             return
         patient = self._collect_registration_patient()
@@ -7805,6 +8322,7 @@ class CBCApp(ctk.CTk):
                 f"تمت إضافة المجموعة '{name}' إلى سجل النتائج "
                 f"({len(rows)} تحليل - وحدة {record_unit(name) or section})."
             )
+            bump_test_usage(name)
             return True
 
         ok, reason = can_add_to_sheet(
@@ -7846,6 +8364,7 @@ class CBCApp(ctk.CTk):
             f"تمت إضافة التحليل '{name}' من سجل التحاليل "
             f"(الوحدة: {section or '-'})."
         )
+        bump_test_usage(name)
         return True
 
     # ---------- صفوف التحاليل ----------
@@ -8094,20 +8613,6 @@ class CBCApp(ctk.CTk):
         try:
             if existing_win is not None and existing_win.winfo_exists():
                 if getattr(existing_win, "_library_target", "home") == target:
-                    if target == "register":
-                        # تحديث الوحدة المعروضة ليطابق اختيار صفحة التسجيل الحالي
-                        try:
-                            var = getattr(existing_win, "_library_unit_var", None)
-                            unit = ""
-                            gid = self._selected_order_group()
-                            if gid:
-                                unit = record_unit(self.order_group_names.get(gid, ""))
-                            if not unit:
-                                unit = str(self.reg_unit_var.get() or "").strip()
-                            if var is not None and unit in UNIT_NAMES:
-                                var.set(unit)
-                        except Exception:
-                            pass
                     existing_win.deiconify()
                     existing_win.lift()
                     return
@@ -8146,16 +8651,8 @@ class CBCApp(ctk.CTk):
         search_entry.pack(side="left", padx=(0, 4))
 
         # فلتر الوحدة بجانب البحث مباشرة
-        unit_filter_values = ["كل الوحدات"] + list(UNIT_NAMES)
-        default_unit = "كل الوحدات"
-        chosen_unit = ""
-        if target == "register":
-            try:
-                chosen_unit = str(self.reg_unit_var.get() or "").strip()
-            except Exception:
-                chosen_unit = ""
-        if chosen_unit in UNIT_NAMES:
-            default_unit = chosen_unit
+        unit_filter_values = [AUTO_ALL_LABEL, "كل الوحدات"] + list(UNIT_NAMES)
+        default_unit = AUTO_ALL_LABEL
         ctk.CTkLabel(
             search_box, text=T("الوحدة:"), font=F(12, True)
         ).pack(side="left", padx=(10, 4))
@@ -8169,6 +8666,19 @@ class CBCApp(ctk.CTk):
         win._library_unit_var = lib_unit_var
         win._library_search_box = search_box
         win._library_unit_combo = lib_unit_combo
+
+        # ترتيب القائمة: الأكثر استخدامًا (تلقائي) أو أبجديًا
+        ctk.CTkLabel(
+            search_box, text=T("ترتيب:"), font=F(12, True)
+        ).pack(side="left", padx=(8, 4))
+        lib_sort_var = tk.StringVar(value=SORT_BY_USAGE_LABEL)
+        lib_sort_combo = ctk.CTkComboBox(
+            search_box, values=[SORT_BY_USAGE_LABEL, SORT_BY_NAME_LABEL],
+            variable=lib_sort_var, width=140, font=F(12), dropdown_font=F(12),
+            command=lambda _v: render(),
+        )
+        lib_sort_combo.pack(side="left", padx=(0, 4))
+        win._library_sort_var = lib_sort_var
 
         count_lbl = ctk.CTkLabel(top, text="", font=F(11))
         count_lbl.pack(side="left", padx=6)
@@ -8254,19 +8764,21 @@ class CBCApp(ctk.CTk):
         style.map("Library.Treeview", background=[("selected", "#1E6F50")])
 
         lib_tree = ttk.Treeview(
-            list_box, columns=("name", "kind", "ref", "section", "unit"), show="headings",
-            style="Library.Treeview", selectmode="browse",
+            list_box, columns=("name", "kind", "ref", "section", "unit", "usage"),
+            show="headings", style="Library.Treeview", selectmode="browse",
         )
         lib_tree.heading("name", text=T("اسم التحليل"), anchor="center")
         lib_tree.heading("kind", text=T("النوع"), anchor="center")
         lib_tree.heading("ref", text=T("المدى المرجعي"), anchor="center")
         lib_tree.heading("section", text=T("الوحدة"), anchor="center")
         lib_tree.heading("unit", text=T("وحدة القياس"), anchor="center")
-        lib_tree.column("name", width=240, anchor="w")
-        lib_tree.column("kind", width=75, anchor="center")
-        lib_tree.column("ref", width=270, anchor="w")
-        lib_tree.column("section", width=130, anchor="w")
+        lib_tree.heading("usage", text=T("الاستخدام"), anchor="center")
+        lib_tree.column("name", width=230, anchor="w")
+        lib_tree.column("kind", width=70, anchor="center")
+        lib_tree.column("ref", width=250, anchor="w")
+        lib_tree.column("section", width=125, anchor="w")
         lib_tree.column("unit", width=80, anchor="center")
+        lib_tree.column("usage", width=80, anchor="center")
         lib_tree.grid(row=0, column=0, sticky="nsew")
         lib_vsb = ttk.Scrollbar(list_box, orient="vertical", command=lib_tree.yview)
         lib_vsb.grid(row=0, column=1, sticky="ns")
@@ -8371,19 +8883,17 @@ class CBCApp(ctk.CTk):
 
         def render(*_args):
             all_items = all_library_items()
-            query = canon(search_var.get().strip())
             try:
                 unit_filter = str(lib_unit_var.get() or "").strip()
             except Exception:
                 unit_filter = ""
-            items = []
-            for it in all_items:
-                if query and query not in canon(it.get("name", "")):
-                    continue
-                section = str(it.get("section") or "").strip()
-                if unit_filter in UNIT_NAMES and canon(section) != canon(unit_filter):
-                    continue
-                items.append(it)
+            items = filter_library_items(all_items, search_var.get(), unit_filter)
+            usage = load_test_usage()
+            try:
+                sort_mode = str(lib_sort_var.get() or "").strip()
+            except Exception:
+                sort_mode = SORT_BY_USAGE_LABEL
+            items = sort_library_items(items, usage, sort_mode)
             count_lbl.configure(text=T(f"{len(items)} تحليل"))
             children = lib_tree.get_children()
             if children:
@@ -8395,14 +8905,20 @@ class CBCApp(ctk.CTk):
                 male = lib_item.get("ref_male", "")
                 ref_text = f"F: {ref}   |   M: {male}" if male else ref
                 kind_text = T("مجموعة") if lib_item.get("kind") == "panel" else T("فردي")
+                used = int(usage.get(canon(lib_item.get("name", "")), 0))
                 lib_tree.insert("", "end", iid=iid, values=(
                     lib_item.get("name", ""),
                     kind_text,
                     ref_text,
                     lib_item.get("section", "") or "-",
                     lib_item.get("unit", "") or "-",
+                    used or "-",
                 ))
                 items_by_iid[iid] = lib_item
+
+        win._library_tree = lib_tree
+        win._library_status = status_lbl
+        win._library_render = render
 
         def clear_custom():
             """مسح التحاليل التي أضافها المستخدم إلى السجل (دون المساس بتحاليل المكتبة الأصلية)."""
@@ -8449,7 +8965,7 @@ class CBCApp(ctk.CTk):
         الفردي يُضاف إلى سجل وحدته، والمجموعة تُحفظ في رأس مجموعة مستقل.
         """
         name = str(lib_item.get("name") or "").strip()
-        if not name or not hasattr(self, "order_tree"):
+        if not name or not hasattr(self, "_order_rows"):
             return False
         item = dict(lib_item)
         if not item.get("kind"):

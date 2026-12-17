@@ -37,7 +37,7 @@ if errorlevel 1 (
 )
 
 rem ---------- Python syntax check (fail early instead of shipping broken code) ----------
-"%PY%" -m py_compile app.py lab_database.py lab_values.py lab_ocr.py tests_library.py
+"%PY%" -m py_compile app.py lab_database.py lab_values.py lab_ocr.py tests_library.py lab_catalog.py lab_barcode.py lab_barcode_ui.py
 if errorlevel 1 (
   echo [ERROR] Python syntax check failed. Fix the file above and run build.bat again.
   pause & exit /b 1
@@ -50,6 +50,9 @@ set "KEEP=%TEMP%\labsync_keep"
 if not exist "%KEEP%" mkdir "%KEEP%"
 if exist dist\LabSync\templates_config.json copy /y dist\LabSync\templates_config.json "%KEEP%\" >nul
 if exist dist\LabSync\lab_results.db copy /y dist\LabSync\lab_results.db "%KEEP%\" >nul
+if exist dist\LabSync\barcode_counter.json copy /y dist\LabSync\barcode_counter.json "%KEEP%\" >nul
+if exist dist\LabSync\label_settings.json copy /y dist\LabSync\label_settings.json "%KEEP%\" >nul
+if exist dist\LabSync\test_usage.json copy /y dist\LabSync\test_usage.json "%KEEP%\" >nul
 if exist dist\LabSync\easyocr_models xcopy /e /i /y /q dist\LabSync\easyocr_models "%KEEP%\easyocr_models" >nul
 
 rmdir /s /q build dist 2>nul
@@ -68,7 +71,9 @@ rem ---------- build ----------
   --exclude-module PySide2 --exclude-module PySide6 ^
   --exclude-module tensorboard --exclude-module tkinter.test ^
   --hidden-import win32timezone --hidden-import win32api --hidden-import win32print ^
-  --hidden-import tests_library ^
+  --hidden-import win32ui --hidden-import tests_library ^
+  --hidden-import lab_catalog --hidden-import lab_barcode --hidden-import lab_barcode_ui ^
+  --collect-all barcode ^
   app.py
 if errorlevel 1 (
   echo [ERROR] Build failed.
@@ -78,6 +83,13 @@ if errorlevel 1 (
 rem ---------- restore / copy the files the program reads next to LabSync.exe ----------
 if exist "%KEEP%\templates_config.json" copy /y "%KEEP%\templates_config.json" dist\LabSync\ >nul
 if exist "%KEEP%\lab_results.db" copy /y "%KEEP%\lab_results.db" dist\LabSync\ >nul
+rem عدّاد الباركود وإعدادات الملصق: لا تُفقد عند إعادة البناء حتى لا تتكرر الأكواد
+if exist "%KEEP%\barcode_counter.json" copy /y "%KEEP%\barcode_counter.json" dist\LabSync\ >nul
+if exist "%KEEP%\label_settings.json" copy /y "%KEEP%\label_settings.json" dist\LabSync\ >nul
+if exist "%KEEP%\test_usage.json" copy /y "%KEEP%\test_usage.json" dist\LabSync\ >nul
+if not exist dist\LabSync\barcode_counter.json if exist barcode_counter.json copy /y barcode_counter.json dist\LabSync\ >nul
+if not exist dist\LabSync\label_settings.json if exist label_settings.json copy /y label_settings.json dist\LabSync\ >nul
+if not exist dist\LabSync\test_usage.json if exist test_usage.json copy /y test_usage.json dist\LabSync\ >nul
 if exist "%KEEP%\easyocr_models" xcopy /e /i /y /q "%KEEP%\easyocr_models" dist\LabSync\easyocr_models >nul
 
 rem EasyOCR models (offline use): project folder first, then the default EasyOCR cache
