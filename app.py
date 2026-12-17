@@ -8,7 +8,8 @@ import shutil
 import sys
 import tempfile
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
+from difflib import SequenceMatcher
 from logging.handlers import RotatingFileHandler
 import tkinter as tk
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
@@ -154,7 +155,7 @@ DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
 APP_NAME = "LabSync"
-APP_VERSION = "1.32"
+APP_VERSION = "1.33"
 
 # ============================================================
 # سجل الأخطاء إلى ملف (مهم في نسخة exe بدون نافذة أوامر)
@@ -793,6 +794,74 @@ def save_config_to_disk(config_data: dict):
 
 
 # ------------------------------------------------------------------
+# نصوص ترويسة ورقة الطباعة (قابلة للتعديل من تبويب «واجهة الطباعة» في نافذة الدخول)
+# ------------------------------------------------------------------
+PRINT_HEADER_DEFAULTS = {
+    "en": [
+        "Arab Republic Of Egypt",
+        "General Authority Of Healthcare",
+        "Aswan Oncology Center",
+    ],
+    "ar": [
+        "جمهورية مصر العربية",
+        "الهيئة العامة للرعاية الصحية",
+        "مركز أورام أسوان",
+    ],
+}
+
+
+def _normalize_print_header(raw) -> dict:
+    """إرجاع نصوص الترويسة كقائمتين من 3 عناصر، مع القيم الافتراضية لأي عنصر غير محفوظ."""
+    result = {
+        "en": list(PRINT_HEADER_DEFAULTS["en"]),
+        "ar": list(PRINT_HEADER_DEFAULTS["ar"]),
+    }
+    if isinstance(raw, dict):
+        for lang in ("en", "ar"):
+            values = raw.get(lang)
+            if isinstance(values, (list, tuple)):
+                for i in range(3):
+                    if i < len(values):
+                        result[lang][i] = str(
+                            values[i] if values[i] is not None else ""
+                        ).strip()
+    return result
+
+
+def load_print_header() -> dict:
+    """قراءة نصوص ترويسة الطباعة المعدّلة من ملف الإعدادات، أو الافتراضية إن لم توجد."""
+    raw = None
+    try:
+        if os.path.exists(CONFIG_FILE):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if isinstance(cfg, dict):
+                raw = cfg.get("print_header")
+    except Exception:
+        raw = None
+    return _normalize_print_header(raw)
+
+
+def save_print_header(header: dict) -> dict:
+    """حفظ نصوص ترويسة الطباعة في ملف الإعدادات دون المساس بباقي القوالب/الإعدادات."""
+    normalized = _normalize_print_header(header)
+    cfg = None
+    try:
+        if os.path.exists(CONFIG_FILE):
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("templates"), dict):
+                cfg = loaded
+    except Exception:
+        cfg = None
+    if cfg is None:
+        cfg = load_saved_config()
+    cfg["print_header"] = normalized
+    save_config_to_disk(cfg)
+    return normalized
+
+
+# ------------------------------------------------------------------
 # جلسة الدخول المحفوظة («البقاء متصلاً»)
 # كلمة المرور تُشفَّر بـ DPAPI الخاص بحساب ويندوز الحالي، ولا تُحفظ نصًا صريحًا.
 # الملف منفصل عن إعدادات القوالب وعن قاعدة البيانات المشتركة.
@@ -1318,19 +1387,23 @@ def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_row
     has_abs = any(r is not None for _l, r in diff_pairs)
 
     # ---------------- الصفحة الأولى: الترويسة وبيانات المريض ----------------
+    print_header = load_print_header()
+    header_en = print_header["en"]
+    header_ar = print_header["ar"]
+
     def first_page_header():
         top_y = height - 14 * mm
         step = 6.2 * mm
 
-        draw_text(c, margin_x, top_y, "Arab Republic Of Egypt", size=11, color=ink)
-        draw_text(c, margin_x, top_y - step, "General Authority Of Healthcare", size=11, color=ink)
-        draw_text(c, margin_x, top_y - 2 * step, "Aswan Oncology Center", size=11, color=ink)
+        draw_text(c, margin_x, top_y, header_en[0], size=11, color=ink)
+        draw_text(c, margin_x, top_y - step, header_en[1], size=11, color=ink)
+        draw_text(c, margin_x, top_y - 2 * step, header_en[2], size=11, color=ink)
 
         if PDF_FONT_OK:
             right = margin_x + usable_w
-            draw_text(c, right, top_y, "جمهورية مصر العربية", align="right", size=11, color=ink)
-            draw_text(c, right, top_y - step, "الهيئة العامة للرعاية الصحية", align="right", size=11, color=ink)
-            draw_text(c, right, top_y - 2 * step, "مركز أورام أسوان", align="right", size=11, color=ink)
+            draw_text(c, right, top_y, header_ar[0], align="right", size=11, color=ink)
+            draw_text(c, right, top_y - step, header_ar[1], align="right", size=11, color=ink)
+            draw_text(c, right, top_y - 2 * step, header_ar[2], align="right", size=11, color=ink)
 
         if os.path.exists(LOGO_FILE):
             try:
@@ -1550,8 +1623,9 @@ def generate_invoice_pdf(output_path: str, data: dict, template_title: str, test
     draw_text(c, width / 2, top - 8 * mm, "فاتورة تحاليل", align="center", size=14, color=ink)
 
     right = margin_x + usable_w
-    draw_text(c, margin_x, top - 20 * mm, "Aswan Oncology Center", size=11, color=ink)
-    draw_text(c, margin_x, top - 26 * mm, "General Authority Of Healthcare", size=10, color=gray)
+    invoice_header_en = load_print_header()["en"]
+    draw_text(c, margin_x, top - 20 * mm, invoice_header_en[2], size=11, color=ink)
+    draw_text(c, margin_x, top - 26 * mm, invoice_header_en[1], size=10, color=gray)
 
     created = g("created_at")[:10].replace("-", "/") or datetime.now().strftime("%d/%m/%Y")
     draw_text(c, right, top - 20 * mm, f"Invoice No: {g('invoice_no') or '-'}", align="right", size=11, color=ink)
@@ -1614,6 +1688,7 @@ def generate_invoice_pdf(output_path: str, data: dict, template_title: str, test
 
     draw_text(c, right, 30 * mm, "Signature: ____________________", align="right", size=10.5, color=gray)
 
+    c.showPage()
     c.save()
 
 
@@ -2500,8 +2575,8 @@ class LoginWindow(ctk.CTkToplevel):
         self.modal = bool(modal)
         self._allow_close = False
         self.title(T("تسجيل الدخول / إدارة الحساب"))
-        self.geometry("470x660")
-        self.minsize(440, 600)
+        self.geometry("600x720")
+        self.minsize(540, 660)
         register_child_window(self)
         set_window_icon(self)
         self.after(100, self.lift)
@@ -2533,10 +2608,12 @@ class LoginWindow(ctk.CTkToplevel):
     def _build_ui(self):
         tabs = ctk.CTkTabview(self)
         tabs.pack(fill="both", expand=True, padx=12, pady=12)
+        self.tabs = tabs
         login_tab = tabs.add(T("تسجيل الدخول"))
         create_tab = tabs.add(T("إنشاء حساب"))
         edit_tab = tabs.add(T("تعديل حساب"))
         password_tab = tabs.add(T("تغيير كلمة المرور"))
+        print_tab = tabs.add(T("واجهة الطباعة"))
 
         current = self.parent.current_user or {}
 
@@ -2617,6 +2694,41 @@ class LoginWindow(ctk.CTkToplevel):
         ).pack(fill="x", padx=16, pady=(6, 0))
         ctk.CTkButton(password_tab, text=T("تغيير كلمة المرور"), height=36, font=F(13, True),
                       command=self.do_change_password).pack(fill="x", padx=16, pady=(12, 6))
+
+        # ---------- تبويب واجهة الطباعة: تعديل نصوص ترويسة ورقة الطباعة ----------
+        ctk.CTkLabel(
+            print_tab,
+            text=T("نصوص ترويسة ورقة الطباعة (تظهر أعلى التقرير). عدّلها ثم اضغط حفظ."),
+            font=F(12, True), anchor="e", justify="right", wraplength=500,
+        ).pack(fill="x", padx=16, pady=(8, 2))
+        header = load_print_header()
+        ctk.CTkLabel(
+            print_tab, text=T("النصوص العربية (الجهة اليمنى)"),
+            font=F(11, True), anchor="e", text_color="#4DA3FF",
+        ).pack(fill="x", padx=16, pady=(8, 0))
+        self.print_header_ar = []
+        for idx, line_label in enumerate((T("السطر الأول"), T("السطر الثاني"), T("السطر الثالث"))):
+            self.print_header_ar.append(
+                self._entry(print_tab, line_label, value=header["ar"][idx])
+            )
+        ctk.CTkLabel(
+            print_tab, text=T("النصوص الإنجليزية (الجهة اليسرى)"),
+            font=F(11, True), anchor="e", text_color="#4DA3FF",
+        ).pack(fill="x", padx=16, pady=(8, 0))
+        self.print_header_en = []
+        for idx, line_label in enumerate((T("السطر الأول"), T("السطر الثاني"), T("السطر الثالث"))):
+            self.print_header_en.append(
+                self._entry(print_tab, line_label, value=header["en"][idx])
+            )
+        self.print_header_status = ctk.CTkLabel(
+            print_tab, text="", font=F(11), anchor="e", justify="right",
+            wraplength=500, text_color="#A0A0A0",
+        )
+        self.print_header_status.pack(fill="x", padx=16, pady=(2, 0))
+        ctk.CTkButton(
+            print_tab, text=T("حفظ نصوص واجهة الطباعة"), height=36, font=F(13, True),
+            command=self.do_save_print_header,
+        ).pack(fill="x", padx=16, pady=(8, 6))
 
         if self.db.count_users() == 0:
             tabs.set(T("إنشاء حساب"))
@@ -2719,6 +2831,41 @@ class LoginWindow(ctk.CTkToplevel):
             return
         messagebox.showinfo(T("تم التغيير"), T("تم تغيير كلمة المرور بنجاح."), parent=self)
         self.on_close()
+
+    def _print_header_values(self) -> dict:
+        return {
+            "ar": [str(e.get() or "").strip() for e in self.print_header_ar],
+            "en": [str(e.get() or "").strip() for e in self.print_header_en],
+        }
+
+    def do_save_print_header(self):
+        """حفظ نصوص ترويسة ورقة الطباعة المعدّلة من تبويب «واجهة الطباعة»."""
+        try:
+            saved = save_print_header(self._print_header_values())
+        except Exception as exc:
+            messagebox.showerror(
+                T("واجهة الطباعة"),
+                T(f"تعذر حفظ نصوص واجهة الطباعة:\n{exc}"),
+                parent=self,
+            )
+            return
+        try:
+            if isinstance(getattr(self.parent, "config_data", None), dict):
+                self.parent.config_data["print_header"] = saved
+        except Exception:
+            pass
+        try:
+            self.print_header_status.configure(
+                text=T("تم الحفظ — ستظهر النصوص المعدّلة في الطباعة القادمة."),
+                text_color="#4ADE80",
+            )
+        except Exception:
+            pass
+        messagebox.showinfo(
+            T("واجهة الطباعة"),
+            T("تم حفظ نصوص واجهة الطباعة، وستُستخدم عند طباعة التقارير."),
+            parent=self,
+        )
 
     def on_close(self):
         logged_in = bool((self.parent.current_user or {}).get("username"))
@@ -3631,18 +3778,30 @@ class ResultsLogPage(ctk.CTkFrame):
             date_row, textvariable=self.date_from_var, width=130, font=F(12),
             placeholder_text="DD/MM/YYYY",
         )
-        self.date_from_entry.pack(side="left", padx=4)
+        self.date_from_entry.pack(side="left", padx=(2, 4))
         self.date_from_entry.bind("<Return>", lambda _e: self.refresh())
         ctk.CTkLabel(date_row, text=T("إلى تاريخ:"), font=F(12, True)).pack(side="left", padx=(12, 4))
+        self.date_prev_btn = ctk.CTkButton(
+            date_row, text="◀", width=30, height=28, font=F(11, True),
+            fg_color="#1F4E78", hover_color="#153754", corner_radius=6,
+            command=lambda: self._shift_filter_dates(-1),
+        )
+        self.date_prev_btn.pack(side="left", padx=(4, 2))
         self.date_to_var = tk.StringVar()
         self.date_to_entry = ctk.CTkEntry(
             date_row, textvariable=self.date_to_var, width=130, font=F(12),
             placeholder_text="DD/MM/YYYY",
         )
-        self.date_to_entry.pack(side="left", padx=4)
+        self.date_to_entry.pack(side="left", padx=(2, 4))
         self.date_to_entry.bind("<Return>", lambda _e: self.refresh())
+        self.date_next_btn = ctk.CTkButton(
+            date_row, text="▶", width=30, height=28, font=F(11, True),
+            fg_color="#1F4E78", hover_color="#153754", corner_radius=6,
+            command=lambda: self._shift_filter_dates(1),
+        )
+        self.date_next_btn.pack(side="left", padx=(2, 8))
         ctk.CTkButton(date_row, text=T("الكل"), width=64, font=F(12), fg_color="#5A6268",
-                      hover_color="#43494F", command=self._set_all_dates).pack(side="left", padx=(12, 4))
+                      hover_color="#43494F", command=self._set_all_dates).pack(side="left", padx=(8, 4))
         ctk.CTkButton(date_row, text=T("هذا الشهر"), width=90, font=F(12, True), fg_color="#8B2635",
                       hover_color="#641B26", command=self._set_this_month).pack(side="left", padx=4)
         ctk.CTkButton(date_row, text=T("اليوم"), width=64, font=F(12, True), fg_color="#1F4E78",
@@ -3710,8 +3869,11 @@ class ResultsLogPage(ctk.CTkFrame):
             hover_color="#153754", command=self.select_all,
         )
         self.select_all_btn.pack(side="left", padx=4)
-        ctk.CTkButton(action_row, text=T("سجل الطباعة"), width=110, font=F(12), fg_color="#5A6268",
-                      hover_color="#43494F", command=self.open_print_log).pack(side="left", padx=4)
+        self.edit_data_btn = ctk.CTkButton(
+            action_row, text=T("تعديل البيانات"), width=120, font=F(12, True),
+            fg_color="#1F6F78", hover_color="#15525B", command=self.edit_patient_data,
+        )
+        self.edit_data_btn.pack(side="left", padx=4)
         self.edit_btn = ctk.CTkButton(
             action_row, text=T("تعديل النتيجة"), width=115, font=F(12, True),
             fg_color="#232889", hover_color="#153754", command=self.edit_selected,
@@ -3721,11 +3883,8 @@ class ResultsLogPage(ctk.CTkFrame):
                       hover_color="#279068", command=self.open_patient_record).pack(side="left", padx=4)
         ctk.CTkButton(action_row, text=T("سجل التدقيق"), width=110, font=F(12), fg_color="#5A6268",
                       hover_color="#43494F", command=self.open_audit_log).pack(side="left", padx=4)
-        self.edit_data_btn = ctk.CTkButton(
-            action_row, text=T("تعديل البيانات"), width=120, font=F(12, True),
-            fg_color="#1F6F78", hover_color="#15525B", command=self.edit_patient_data,
-        )
-        self.edit_data_btn.pack(side="left", padx=4)
+        ctk.CTkButton(action_row, text=T("سجل الطباعة"), width=110, font=F(12), fg_color="#5A6268",
+                      hover_color="#43494F", command=self.open_print_log).pack(side="left", padx=4)
         ctk.CTkButton(action_row, text=T("نسخة احتياطية"), width=120, font=F(12), fg_color="#1F4E78",
                       hover_color="#153754", command=self.make_backup).pack(side="left", padx=4)
         self.count_lbl = ctk.CTkLabel(action_row, text="", font=F(12, True), anchor="e")
@@ -3824,6 +3983,38 @@ class ResultsLogPage(ctk.CTkFrame):
         today = datetime.now().strftime("%d/%m/%Y")
         self.date_from_var.set(today)
         self.date_to_var.set(today)
+        self.refresh()
+
+    @staticmethod
+    def _shift_date_text(value: str, days: int):
+        norm = normalize_date_input(value)
+        if not norm:
+            return ""
+        try:
+            day = datetime.strptime(norm, "%Y-%m-%d").date()
+        except Exception:
+            return ""
+        return (day + timedelta(days=days)).strftime("%d/%m/%Y")
+
+    def _shift_filter_dates(self, days: int):
+        """تحريك تاريخ «إلى تاريخ» يومًا؛ وإذا كان مساويًا لـ«من تاريخ» يتحرك معه الاثنان."""
+        raw_to = self.date_to_var.get().strip()
+        norm_to = normalize_date_input(raw_to)
+        if raw_to and not norm_to:
+            messagebox.showwarning(
+                T("تنبيه"), T("صيغة التاريخ يجب أن تكون DD/MM/YYYY"), parent=self
+            )
+            return
+        norm_from = normalize_date_input(self.date_from_var.get().strip())
+        same_day = bool(norm_to and norm_from and norm_to == norm_from)
+        if not norm_to:
+            target = (datetime.now().date() + timedelta(days=days)).strftime("%d/%m/%Y")
+            self.date_to_var.set(target)
+        else:
+            new_to = self._shift_date_text(raw_to, days)
+            self.date_to_var.set(new_to)
+            if same_day:
+                self.date_from_var.set(new_to)
         self.refresh()
 
     def _set_this_month(self):
@@ -4555,6 +4746,12 @@ class CBCApp(ctk.CTk):
         self._order_rows_by_tid: dict = {}
         self._order_catalog_buttons: dict = {}
         self._order_focus_gid = ""
+        # بحث التحاليل في صفحة التسجيل: اقتراحات أثناء الكتابة
+        self._order_search_results: list = []
+        self._order_search_corpus = None
+        self._order_search_popup = None
+        self._order_search_listbox = None
+        self._order_search_syncing = False
         self._patient_source = "home"     # آخر صفحة كُتبت فيها بيانات المريض
         self._last_main_tab = None
         self.quality_records: list = []   # قراءات ضبط الجودة (تُحفظ محليًا في JSON)
@@ -5186,10 +5383,10 @@ class CBCApp(ctk.CTk):
         )
         self.tests_scroll.pack(fill="both", expand=True, padx=20, pady=5)
 
-        # الأزرار الرئيسية: ستة أزرار متساوية تتوزع على كامل العرض
+        # الأزرار الرئيسية: سبعة أزرار متساوية تتوزع على كامل العرض
         actions_frame = ctk.CTkFrame(self.home_tab, fg_color="transparent")
         actions_frame.pack(fill="x", padx=20, pady=6)
-        for col in range(6):
+        for col in range(7):
             actions_frame.grid_columnconfigure(col, weight=1, uniform="actions")
 
         self.extract_btn = ctk.CTkButton(
@@ -5209,21 +5406,27 @@ class CBCApp(ctk.CTk):
             hover_color="#279068", font=F(13, True), command=self.open_current_patient_history,
         ).grid(row=0, column=2, sticky="ew", padx=5)
 
+        self.register_btn = ctk.CTkButton(
+            actions_frame, text=T("تسجيل النتيجة"), height=38, fg_color="#73760F",
+            hover_color="#0B5A55", font=F(13, True), command=self.register_results,
+        )
+        self.register_btn.grid(row=0, column=3, sticky="ew", padx=5)
+
         self.save_btn = ctk.CTkButton(
             actions_frame, text=T("حفظ النتائج"), height=38, fg_color="#1F4E78",
             hover_color="#153754", font=F(13, True), command=self.save_results,
         )
-        self.save_btn.grid(row=0, column=3, sticky="ew", padx=5)
+        self.save_btn.grid(row=0, column=4, sticky="ew", padx=5)
 
         ctk.CTkButton(
             actions_frame, text=T("سجل البيانات"), height=38, fg_color="#5A6268",
             hover_color="#43494F", font=F(13, True), command=self.open_results_log,
-        ).grid(row=0, column=4, sticky="ew", padx=5)
+        ).grid(row=0, column=5, sticky="ew", padx=5)
 
         ctk.CTkButton(
             actions_frame, text=T("مسح النتائج"), height=38, fg_color="#8B2635",
             hover_color="#641B26", font=F(13, True), command=self.clear_all_results,
-        ).grid(row=0, column=5, sticky="ew", padx=(5, 0))
+        ).grid(row=0, column=6, sticky="ew", padx=(5, 0))
 
         # شريط تقدم مصغّر + أزرار نسخ في صف واحد
         bottom_bar = ctk.CTkFrame(self.home_tab, fg_color="transparent")
@@ -5382,6 +5585,7 @@ class CBCApp(ctk.CTk):
         """صفحة استقبال المريض: بيانات المريض + قوالب الطلب وتحاليلها (بدون إدخال نتائج)."""
         outer = ctk.CTkScrollableFrame(self.register_tab, fg_color="transparent")
         outer.pack(fill="both", expand=True, padx=4, pady=4)
+        self._register_outer = outer
 
         ctk.CTkLabel(
             outer,
@@ -5442,25 +5646,37 @@ class CBCApp(ctk.CTk):
             patient_no.bind("<Return>", self._on_reg_patient_no_enter, add="+")
             patient_no.bind("<KeyRelease>", self._force_upper_patient_no, add="+")
 
-        # اختيار الوحدة (بديل القوالب)
+        # بدل قائمة عرض الوحدات: بحث عن تحليل بالاسم مع نتائج مقترحة أثناء الكتابة
         tpl_frame = ctk.CTkFrame(outer)
         tpl_frame.pack(fill="x", padx=10, pady=4)
-        ctk.CTkLabel(tpl_frame, text=T("الوحدة:"), font=F(13, True)).pack(
+        ctk.CTkLabel(tpl_frame, text=T("بحث عن تحليل:"), font=F(13, True)).pack(
             side="left", padx=(12, 6), pady=8
         )
         self.reg_unit_var = tk.StringVar(
             value=self.current_unit_name or (UNIT_NAMES[0] if UNIT_NAMES else "")
         )
-        self.reg_unit_combo = ctk.CTkComboBox(
+        self.reg_search_var = tk.StringVar()
+        self.reg_search_entry = ctk.CTkEntry(
             tpl_frame,
-            values=list(UNIT_NAMES),
-            variable=self.reg_unit_var,
-            width=220,
+            textvariable=self.reg_search_var,
+            width=300,
             font=F(12),
-            dropdown_font=F(12),
-            command=self._on_reg_unit_combo_changed,
+            placeholder_text=T("اكتب اسم التحليل أو جزءًا منه..."),
         )
-        self.reg_unit_combo.pack(side="left", padx=6, pady=8)
+        self.reg_search_entry.pack(side="left", padx=6, pady=8)
+        self.reg_search_entry.bind(
+            "<Down>", lambda _e: self._on_order_search_move(1), add="+"
+        )
+        self.reg_search_entry.bind(
+            "<Up>", lambda _e: self._on_order_search_move(-1), add="+"
+        )
+        self.reg_search_entry.bind(
+            "<Return>", self._on_order_search_enter, add="+"
+        )
+        self.reg_search_entry.bind(
+            "<Escape>", lambda _e: self._hide_order_search_popup(), add="+"
+        )
+        self.reg_search_var.trace_add("write", lambda *_a: self._on_order_search_changed())
         ctk.CTkButton(
             tpl_frame, text=T("اختيار تحاليل الوحدة"), width=160, height=32,
             font=F(12, True), fg_color="#1E6F50", hover_color="#15523B",
@@ -5468,10 +5684,19 @@ class CBCApp(ctk.CTk):
         ).pack(side="left", padx=4, pady=8)
         self.reg_unit_hint_lbl = ctk.CTkLabel(
             tpl_frame,
-            text=T("كل مجموعة (مثل CBC) تُحفظ في سجل مستقل، والتحاليل الفردية في سجل الوحدة."),
+            text=T("اكتب اسم التحليل لإظهار الاقتراحات، أو تنقّل بين الوحدات من التبويبات داخل الصندوق."),
             font=F(10), anchor="e",
         )
         self.reg_unit_hint_lbl.pack(side="left", padx=(10, 6), pady=8)
+        for seq in ("<Button-1>",):
+            try:
+                self.bind(seq, self._on_order_search_outside_click, add="+")
+            except Exception:
+                pass
+        try:
+            self.bind("<Configure>", self._on_order_search_root_configure, add="+")
+        except Exception:
+            pass
 
         # مربع الطلب الكبير: تبويبات الوحدات أعلى المربع، وداخل كل صفحة وحدة
         # أزرار التحاليل مرتبة في شبكة (يتغير لون نص الزر إلى الأزرق عند تحديده).
@@ -5534,12 +5759,17 @@ class CBCApp(ctk.CTk):
         self._order_refresh_ui()
 
     def _refresh_order_unit_combo(self):
-        """تحديث قائمة الوحدات في صفحة التسجيل."""
+        """مزامنة الوحدة النشطة (لم تعد هناك قائمة وحدات علوية؛ التنقل من التبويبات)."""
         try:
-            names = list(UNIT_NAMES)
-            self.reg_unit_combo.configure(values=names)
-            if names and self.reg_unit_var.get() not in names:
-                self.reg_unit_var.set(names[0])
+            names = list(UNIT_NAMES) or ["Other"]
+            active = (
+                getattr(self, "_order_active_unit", "")
+                or getattr(self, "current_unit_name", "")
+                or names[0]
+            )
+            if active not in names:
+                active = names[0]
+            self.reg_unit_var.set(active)
         except Exception:
             pass
 
@@ -5755,11 +5985,394 @@ class CBCApp(ctk.CTk):
         self._order_active_unit = unit
         self._order_refresh_ui(preferred_unit=unit)
 
-    def _on_reg_unit_combo_changed(self, value=None):
-        """مزامنة التبويب النشط مع قائمة الوحدة أعلى صفحة التسجيل."""
-        unit = str(value or "").strip()
-        if unit in self._order_units():
+    # ---------- بحث التحاليل في صفحة التسجيل: اقتراحات أثناء الكتابة ----------
+    @staticmethod
+    def _order_search_normalize(text: str) -> str:
+        """توحيد النص العربي/الإنجليزي لمقارنة أسماء التحاليل المتشابهة."""
+        value = str(text or "").lower()
+        value = (
+            value.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+            .replace("ة", "ه").replace("ى", "ي")
+            .replace("ؤ", "و").replace("ئ", "ي")
+        )
+        value = re.sub(r"[\u064B-\u065F\u0670\u0640]", "", value)
+        return " ".join(value.split())
+
+    @classmethod
+    def _order_search_compact(cls, text: str) -> str:
+        value = cls._order_search_normalize(text)
+        return re.sub(r"[^0-9a-z\u0600-\u06FF]+", "", value)
+
+    @classmethod
+    def _order_search_text_score(cls, query_norm: str, query_compact: str,
+                                 target_norm: str, target_compact: str):
+        """درجة تشابه أقل = اقتراح أفضل، أو None إن لم يوجد تشابه."""
+        if not query_compact or not target_compact:
+            return None
+        if query_compact == target_compact:
+            return 0
+        if target_compact.startswith(query_compact):
+            return 2
+        query_words = [w for w in query_norm.split() if w]
+        target_words = [w for w in target_norm.split() if w]
+        if query_words and all(
+            any(word.startswith(q_word) for word in target_words)
+            for q_word in query_words
+        ):
+            return 8
+        pos = target_compact.find(query_compact)
+        if pos >= 0:
+            return 20 + min(pos, 30)
+        if query_norm and query_norm in target_norm:
+            return 18
+        # كل حروف البحث موجودة بالترتيب داخل الاسم (اختصار/كتابة جزئية)
+        index = 0
+        for ch in target_compact:
+            if index < len(query_compact) and ch == query_compact[index]:
+                index += 1
+        if index == len(query_compact):
+            extra = max(0, len(target_compact) - len(query_compact))
+            return 60 + min(extra, 50)
+        # أخطاء إملائية بسيطة في اسم مشابه
+        if len(query_compact) >= 4:
+            best = SequenceMatcher(None, query_compact, target_compact).ratio()
+            for word in target_words:
+                if len(word) >= 3:
+                    best = max(
+                        best, SequenceMatcher(None, query_compact, word).ratio()
+                    )
+            if best >= 0.55:
+                return 120 + int((1.0 - best) * 40)
+        return None
+
+    def _order_search_corpus_items(self) -> list:
+        """فهرس ثابت لكل تحاليل المكتبة (اختياري/مجموعات) لأجل البحث السريع."""
+        cached = getattr(self, "_order_search_corpus", None)
+        if cached is not None:
+            return cached
+        corpus = []
+        seen = set()
+        for raw in all_library_items():
+            item = dict(raw)
+            kind = "panel" if str(item.get("kind") or "single") == "panel" else "single"
+            section = str(item.get("section") or "").strip()
+            unit = section if section in UNIT_NAMES else (record_unit(section) or "Other")
+            if unit not in UNIT_NAMES:
+                unit = "Other"
+            name = str(item.get("name") or "").strip()
+            key = (kind, canon(name))
+            if not key[1] or key in seen:
+                continue
+            seen.add(key)
+            item["name"] = name
+            item["kind"] = kind
+            item["section"] = unit
+            extra_names = []
+            if kind == "panel":
+                try:
+                    extra_names = [
+                        str(row.get("name") or "").strip()
+                        for row in panel_rows(name)
+                        if str(row.get("name") or "").strip()
+                    ]
+                except Exception:
+                    extra_names = []
+            extra_text = " ".join(extra_names)
+            corpus.append({
+                "kind": kind,
+                "item": item,
+                "unit": unit,
+                "name": name,
+                "name_norm": self._order_search_normalize(name),
+                "name_compact": self._order_search_compact(name),
+                "extra_norm": self._order_search_normalize(extra_text),
+                "extra_compact": self._order_search_compact(extra_text),
+                "unit_norm": self._order_search_normalize(unit),
+                "unit_compact": self._order_search_compact(unit),
+            })
+        self._order_search_corpus = corpus
+        return corpus
+
+    def _order_search_suggestions(self, query: str, limit: int = 10) -> list:
+        query_norm = self._order_search_normalize(query)
+        query_compact = self._order_search_compact(query)
+        if not query_compact:
+            return []
+        scored = []
+        for order, entry in enumerate(self._order_search_corpus_items()):
+            score = self._order_search_text_score(
+                query_norm, query_compact,
+                entry.get("name_norm", ""), entry.get("name_compact", ""),
+            )
+            if score is None and entry.get("extra_compact"):
+                extra_score = self._order_search_text_score(
+                    query_norm, query_compact,
+                    entry.get("extra_norm", ""), entry.get("extra_compact", ""),
+                )
+                if extra_score is not None:
+                    score = extra_score + 35
+            if score is None and entry.get("unit_compact"):
+                unit_score = self._order_search_text_score(
+                    query_norm, query_compact,
+                    entry.get("unit_norm", ""), entry.get("unit_compact", ""),
+                )
+                if unit_score is not None:
+                    score = unit_score + 180
+            if score is not None:
+                scored.append((score, order, entry))
+        scored.sort(key=lambda row: (row[0], row[1]))
+        return [dict(entry) for _score, _order, entry in scored[:limit]]
+
+    def _order_search_entry_selected(self, entry: dict) -> bool:
+        try:
+            if entry.get("kind") == "panel":
+                return self._order_panel_group(entry.get("name", "")) is not None
+            _gid, row = self._order_find_single_row(
+                entry.get("unit", ""), entry.get("name", "")
+            )
+            return row is not None
+        except Exception:
+            return False
+
+    def _ensure_order_search_popup(self):
+        popup = getattr(self, "_order_search_popup", None)
+        try:
+            if popup is not None and popup.winfo_exists():
+                return popup
+        except Exception:
+            pass
+        parent = getattr(self, "_register_outer", None)
+        if parent is None:
+            return None
+        popup = tk.Frame(
+            parent, bg="#1F242B", highlightthickness=1,
+            highlightbackground="#4DA3FF", bd=0,
+        )
+        listbox = tk.Listbox(
+            popup, bg="#1F242B", fg="#E6E6E6",
+            selectbackground="#1F4E78", selectforeground="#FFFFFF",
+            activestyle="none", highlightthickness=0, bd=0,
+            font=FT(10), exportselection=False, takefocus=False,
+        )
+        listbox.pack(fill="both", expand=True)
+        listbox.bind("<ButtonRelease-1>", self._on_order_search_click)
+        self._order_search_popup = popup
+        self._order_search_listbox = listbox
+        return popup
+
+    def _hide_order_search_popup(self, _event=None):
+        popup = getattr(self, "_order_search_popup", None)
+        try:
+            if popup is not None and popup.winfo_exists():
+                popup.place_forget()
+        except Exception:
+            pass
+        self._order_search_results = []
+        return "break" if _event is not None else None
+
+    def _show_order_search_popup(self, results: list):
+        popup = self._ensure_order_search_popup()
+        listbox = getattr(self, "_order_search_listbox", None)
+        entry = getattr(self, "reg_search_entry", None)
+        outer = getattr(self, "_register_outer", None)
+        if popup is None or listbox is None or entry is None or outer is None:
+            return
+        listbox.delete(0, "end")
+        if not results:
+            listbox.insert("end", T("لا توجد نتائج مطابقة"))
+            listbox.itemconfig(0, foreground="#8A94A6")
+            listbox.configure(height=1, selectmode="browse")
+        else:
+            for index, item in enumerate(results):
+                name = str(item.get("name") or "")
+                kind_suffix = f" ({T('مجموعة')})" if item.get("kind") == "panel" else ""
+                selected = self._order_search_entry_selected(item)
+                mark = "✓ " if selected else ""
+                listbox.insert(
+                    "end",
+                    f" {mark}{name}{kind_suffix}  —  {item.get('unit', '')}",
+                )
+                listbox.itemconfig(
+                    index, foreground=("#4DA3FF" if selected else "#E6E6E6")
+                )
+            listbox.configure(height=min(10, len(results)), selectmode="browse")
+            listbox.selection_clear(0, "end")
+            listbox.selection_set(0)
+            listbox.activate(0)
+        try:
+            outer.update_idletasks()
+            popup.update_idletasks()
+            x = entry.winfo_rootx() - outer.winfo_rootx()
+            y = entry.winfo_rooty() - outer.winfo_rooty() + entry.winfo_height() + 2
+            width = max(entry.winfo_width(), 520)
+            outer_width = outer.winfo_width()
+            if outer_width > 200:
+                x = max(8, min(x, max(8, outer_width - width - 8)))
+            height = popup.winfo_reqheight() + 6
+            popup.place(x=x, y=y, width=width, height=height)
+            popup.lift()
+        except Exception:
+            pass
+
+    def _on_order_search_changed(self):
+        if getattr(self, "_order_search_syncing", False):
+            return
+        try:
+            query = self.reg_search_var.get().strip()
+        except Exception:
+            query = ""
+        if not query:
+            self._hide_order_search_popup()
+            return
+        self._order_search_results = self._order_search_suggestions(query)
+        self._show_order_search_popup(self._order_search_results)
+
+    def _set_order_search_text(self, text: str):
+        self._order_search_syncing = True
+        try:
+            self.reg_search_var.set(text)
+        finally:
+            self._order_search_syncing = False
+
+    def _on_order_search_move(self, delta: int):
+        results = getattr(self, "_order_search_results", [])
+        listbox = getattr(self, "_order_search_listbox", None)
+        if not results or listbox is None:
+            return "break"
+        try:
+            if not listbox.winfo_ismapped():
+                self._show_order_search_popup(results)
+        except Exception:
+            pass
+        count = len(results)
+        selection = listbox.curselection()
+        index = selection[0] if selection else (0 if delta > 0 else count - 1)
+        index = max(0, min(count - 1, index + delta))
+        listbox.selection_clear(0, "end")
+        listbox.selection_set(index)
+        listbox.activate(index)
+        listbox.see(index)
+        return "break"
+
+    def _on_order_search_click(self, event):
+        listbox = getattr(self, "_order_search_listbox", None)
+        if listbox is None:
+            return "break"
+        try:
+            index = listbox.nearest(event.y)
+        except Exception:
+            return "break"
+        if 0 <= index < len(getattr(self, "_order_search_results", [])):
+            self._order_search_choose(index)
+        return "break"
+
+    def _on_order_search_enter(self, _event=None):
+        results = getattr(self, "_order_search_results", [])
+        listbox = getattr(self, "_order_search_listbox", None)
+        if not results or listbox is None:
+            return "break"
+        selection = listbox.curselection()
+        index = selection[0] if selection else 0
+        self._order_search_choose(index)
+        return "break"
+
+    def _order_search_choose(self, index: int):
+        results = getattr(self, "_order_search_results", [])
+        if not (0 <= index < len(results)):
+            return
+        entry = results[index]
+        name = str(entry.get("name") or "").strip()
+        kind = str(entry.get("kind") or "single")
+        unit = str(entry.get("unit") or "").strip()
+        item = dict(entry.get("item") or {})
+        if not name:
+            return
+        already_selected = self._order_search_entry_selected(entry)
+        self._hide_order_search_popup()
+        self._set_order_search_text("")
+        if unit and unit != getattr(self, "_order_active_unit", ""):
             self._order_select_unit(unit)
+        if not already_selected:
+            self._order_toggle_catalog_item(kind, item)
+        else:
+            try:
+                if kind == "panel":
+                    self._order_focus_gid = self._order_panel_group(name) or self._order_focus_gid
+                else:
+                    gid, _row = self._order_find_single_row(unit, name)
+                    self._order_focus_gid = gid or self._order_focus_gid
+                self.order_status_lbl.configure(
+                    text=T(f"التحليل «{name}» محدد بالفعل في طلب وحدة {unit}.")
+                )
+            except Exception:
+                pass
+        try:
+            button = self._order_catalog_buttons.get((kind, canon(name)))
+            if button is not None:
+                self.after_idle(lambda btn=button: self._order_scroll_to_button(btn))
+        except Exception:
+            pass
+        try:
+            self.reg_search_entry.focus_set()
+        except Exception:
+            pass
+
+    def _order_scroll_to_button(self, button):
+        """تمرير صندوق التحاليل لإظهار زر التحليل المختار من البحث."""
+        canvas = getattr(self._order_scroll, "_parent_canvas", None)
+        if canvas is None or button is None:
+            return
+        try:
+            if not button.winfo_exists():
+                return
+            self.update_idletasks()
+            bbox = canvas.bbox("all")
+            if not bbox:
+                return
+            view_top = canvas.canvasy(0)
+            top = button.winfo_rooty() - canvas.winfo_rooty() + view_top
+            bottom = top + button.winfo_height()
+            view_height = canvas.winfo_height()
+            if view_height <= 1:
+                return
+            content_height = max(1, bbox[3] - bbox[1])
+            if top < view_top:
+                canvas.yview_moveto(max(0.0, top / content_height))
+            elif bottom > view_top + view_height:
+                canvas.yview_moveto(
+                    max(0.0, (bottom - view_height) / content_height)
+                )
+        except Exception:
+            pass
+
+    def _on_order_search_outside_click(self, event):
+        popup = getattr(self, "_order_search_popup", None)
+        try:
+            if popup is None or not popup.winfo_exists() or not popup.winfo_ismapped():
+                return
+        except Exception:
+            return
+        widget = getattr(event, "widget", None)
+        path = str(widget) if widget is not None else ""
+        for target in (
+            getattr(self, "reg_search_entry", None),
+            popup,
+            getattr(self, "_order_search_listbox", None),
+        ):
+            if target is None:
+                continue
+            try:
+                target_path = str(target)
+                if widget is target or path == target_path or path.startswith(target_path + "."):
+                    return
+            except Exception:
+                continue
+        self._hide_order_search_popup()
+
+    def _on_order_search_root_configure(self, event):
+        if getattr(event, "widget", None) is not self:
+            return
+        self._hide_order_search_popup()
 
     def _order_tab_label(self, unit: str) -> str:
         count = self._order_unit_item_count(unit)
@@ -6204,15 +6817,17 @@ class CBCApp(ctk.CTk):
         except Exception:
             pass
 
-    def _reset_registration_order(self, message: str = ""):
+    def _reset_registration_order(self, message: str = "", close_barcode: bool = True):
         """تفريغ طلب التحاليل بالكامل مع مسح حالة الحفظ والتحديد."""
         # إغلاق نافذة أكواد الباركود لأن الطلب لم يعد موجودًا
-        try:
-            if self._barcode_win is not None and self._barcode_win.winfo_exists():
-                self._barcode_win.destroy()
-        except Exception:
-            pass
-        self._barcode_win = None
+        # (تُبقى مفتوحة إذا اختار المستخدم طباعة الباركود بعد الحفظ)
+        if close_barcode:
+            try:
+                if self._barcode_win is not None and self._barcode_win.winfo_exists():
+                    self._barcode_win.destroy()
+            except Exception:
+                pass
+            self._barcode_win = None
         self.order_group_names.clear()
         self._order_rows.clear()
         self._order_saved_ids.clear()
@@ -6225,6 +6840,11 @@ class CBCApp(ctk.CTk):
         self._order_rows_by_tid.clear()
         self._order_catalog_buttons.clear()
         self._order_focus_gid = ""
+        try:
+            self._hide_order_search_popup()
+            self._set_order_search_text("")
+        except Exception:
+            pass
         self._order_refresh_ui()
         try:
             self.order_status_lbl.configure(text=T(message))
@@ -6500,6 +7120,7 @@ class CBCApp(ctk.CTk):
             return
 
         patient = self._collect_registration_patient()
+        patient["last_test_date"] = self._patient_last_test_date(patient)
         patient_name = str(patient.get("patient_name") or "").strip()
         patient_no = str(patient.get("patient_no") or "").strip()
         if not patient_name:
@@ -6527,11 +7148,16 @@ class CBCApp(ctk.CTk):
 
         payload = []
         for gid, title in groups:
-            test_names = [
-                str(row.get("name") or "").strip()
-                for row in (self._order_rows.get(gid) or [])
-                if str(row.get("name") or "").strip()
-            ]
+            if self._order_is_panel_group(gid):
+                # المجموعة تُطبع باسمها فقط دون أسماء التحاليل الداخلية
+                group_title = str(title or "").strip()
+                test_names = [group_title] if group_title else []
+            else:
+                test_names = [
+                    str(row.get("name") or "").strip()
+                    for row in (self._order_rows.get(gid) or [])
+                    if str(row.get("name") or "").strip()
+                ]
             payload.append({
                 "gid": gid,
                 "title": title,
@@ -6587,6 +7213,25 @@ class CBCApp(ctk.CTk):
                 T(f"تعذر فتح واجهة طباعة الباركود:\n{exc}"),
                 parent=self,
             )
+
+    def _patient_last_test_date(self, patient: dict) -> str:
+        """تاريخ آخر تحليل مسجل لهذا المريض (YYYY-MM-DD) لبطاقة بيانات المريض."""
+        try:
+            pno = str((patient or {}).get("patient_no") or "").strip()
+            records = self.db.get_patient_history(pno) if pno else []
+            if not records:
+                nid = str((patient or {}).get("national_id") or "").strip()
+                if nid:
+                    candidates = self.db.search(number=nid, order="newest") or []
+                    records = [
+                        rec for rec in candidates
+                        if str(rec.get("national_id") or "").strip() == nid
+                    ]
+            if not records:
+                return ""
+            return str(records[0].get("created_at") or "").strip()[:10]
+        except Exception:
+            return ""
 
     def _collect_registration_patient(self) -> dict:
         user = self.current_user or {}
@@ -6728,8 +7373,31 @@ class CBCApp(ctk.CTk):
                     )
                 ),
             )
+            want_print = False
+            if str(patient.get("patient_no") or "").strip():
+                want_print = messagebox.askyesno(
+                    T("طباعة الباركود"),
+                    T("هل تريد طباعة أكواد الباركود وملصق بيانات المريض الآن؟"),
+                    parent=self,
+                )
+            opened_barcode = False
+            if want_print:
+                # نفتح نافذة الباركود قبل تفريغ الصفحة لأنها تقرأ الطلب الحالي
+                self.print_order_barcodes()
+                try:
+                    opened_barcode = (
+                        self._barcode_win is not None
+                        and bool(self._barcode_win.winfo_exists())
+                    )
+                except Exception:
+                    opened_barcode = False
             if auto_cleared:
-                self._reset_registration_order("تم حفظ الطلب وتفريغه تلقائيًا لبدء مريض جديد.")
+                self._reset_registration_order(
+                    "تم حفظ الطلب وتفريغه تلقائيًا لبدء مريض جديد."
+                    if not opened_barcode else
+                    "تم حفظ الطلب وتفريغه لبدء مريض جديد، ونافذة الباركود مفتوحة للطباعة.",
+                    close_barcode=not opened_barcode,
+                )
                 self._clear_registration_patient()
         if problems:
             messagebox.showwarning(
@@ -8037,12 +8705,69 @@ class CBCApp(ctk.CTk):
         for item in self.test_items:
             item["frame"].destroy()
         self.test_items.clear()
+        self._tests_scroll_to_top()
 
     def _render_all_rows_in_order(self):
         for item in self.test_items:
             item["frame"].pack_forget()
         for item in self.test_items:
             item["frame"].pack(fill="x", padx=6, pady=3)
+
+    def _tests_scroll_to_top(self):
+        """إرجاع قائمة تحاليل صفحة النتائج إلى أعلى القائمة عند تبديل السجل/التحليل."""
+        canvas = getattr(self.tests_scroll, "_parent_canvas", None)
+        if canvas is None:
+            return
+        try:
+            canvas.yview_moveto(0.0)
+        except Exception:
+            pass
+
+        def reset_after_layout():
+            try:
+                if not canvas.winfo_exists():
+                    return
+                canvas.update_idletasks()
+                bbox = canvas.bbox("all")
+                if bbox:
+                    canvas.configure(scrollregion=bbox)
+                canvas.yview_moveto(0.0)
+            except Exception:
+                pass
+
+        try:
+            self.after_idle(reset_after_layout)
+        except Exception:
+            reset_after_layout()
+
+    def _clamp_tests_scroll(self):
+        """تحديث منطقة التمرير بعد حذف الصفوف حتى لا تبقى الصفحة على مساحة فارغة."""
+        def apply():
+            try:
+                canvas = getattr(self.tests_scroll, "_parent_canvas", None)
+                if canvas is None or not canvas.winfo_exists():
+                    return
+                bbox = canvas.bbox("all")
+                if not bbox:
+                    canvas.yview_moveto(0.0)
+                    return
+                canvas.configure(scrollregion=bbox)
+                content_h = max(0, bbox[3] - bbox[1])
+                view_h = canvas.winfo_height()
+                if view_h <= 1 or content_h <= view_h:
+                    canvas.yview_moveto(0.0)
+                    return
+                first, _last = canvas.yview()
+                max_top = max(0, content_h - view_h)
+                if first * content_h > max_top:
+                    canvas.yview_moveto(max_top / content_h)
+            except Exception:
+                pass
+
+        try:
+            self.after_idle(apply)
+        except Exception:
+            apply()
 
     def _stash_results(self):
         """حفظ النتائج الحالية في الذاكرة المؤقتة حتى لا تضيع عند تبديل القالب."""
@@ -8862,6 +9587,7 @@ class CBCApp(ctk.CTk):
             })
             try:
                 save_custom_library_items(custom)
+                self._order_search_corpus = None
             except Exception as exc:
                 status_lbl.configure(text=T(f"تعذر حفظ التحليل في السجل: {exc}"))
                 return
@@ -8935,8 +9661,9 @@ class CBCApp(ctk.CTk):
                 return
             try:
                 os.remove(custom_library_file())
+                self._order_search_corpus = None
             except FileNotFoundError:
-                pass
+                self._order_search_corpus = None
             except Exception as exc:
                 status_lbl.configure(text=T(f"تعذر مسح التحاليل المضافة: {exc}"))
                 return
@@ -8999,6 +9726,7 @@ class CBCApp(ctk.CTk):
         if item in self.test_items:
             self.test_items.remove(item)
         item["frame"].destroy()
+        self._clamp_tests_scroll()
 
     # ---------- النسخ ----------
     def _copy_to_clipboard(self, text: str):
@@ -9873,10 +10601,14 @@ class CBCApp(ctk.CTk):
         self.save_results(register=True)
         return "break"
 
+    def register_results(self):
+        """زر «تسجيل النتيجة»: نفس وظيفة F10 بحفظ النتيجة كمسجّلة في سجل النتائج."""
+        self.save_results(register=True)
+
     def save_results(self, register: bool = False):
         """حفظ بيانات المريض والنتائج الحالية في قاعدة بيانات SQLite.
 
-        register=True (مفتاح F10): تُسجَّل النتيجة فورًا فتصبح «مسجلة».
+        register=True (مفتاح F10 أو زر تسجيل النتيجة): تُسجَّل النتيجة فورًا فتصبح «مسجلة».
         register=False (زر الحفظ): تصبح «غير مطبوعة» حتى تُحفظ بـF10 لاحقًا.
         """
         if not self.current_user:
@@ -10046,6 +10778,10 @@ class CBCApp(ctk.CTk):
 
     def _on_main_tab_changed(self):
         """التحميل الكسول لسجل البيانات وصفحة الجودة، دون مزامنة بيانات المرضى بين الصفحتين."""
+        try:
+            self._hide_order_search_popup()
+        except Exception:
+            pass
         try:
             name = self.main_tabs.get()
         except Exception:

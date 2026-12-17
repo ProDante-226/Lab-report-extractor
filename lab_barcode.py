@@ -438,33 +438,103 @@ def patient_barcode_payload(patient_no: str, name: str = "", when=None) -> str:
     return "-".join(parts)
 
 
+def _format_card_date(value: str) -> str:
+    """تحويل تاريخ ISO (YYYY-MM-DD...) إلى DD/MM/YYYY لعرضه في بطاقة المريض."""
+    text = str(value or "").strip()
+    if not text:
+        return "-"
+    head = text[:10]
+    parts = head.split("-")
+    if (
+        len(parts) == 3
+        and len(parts[0]) == 4
+        and parts[1].isdigit()
+        and parts[2].isdigit()
+    ):
+        return f"{parts[2]}/{parts[1]}/{parts[0]}"
+    return text
+
+
 def render_patient_label(
     name: str,
     patient_no: str,
     center: str = "",
     payload: str = "",
+    national_id: str = "",
+    age: str = "",
+    sex: str = "",
+    doctor: str = "",
+    last_test_date: str = "",
+    printed_at=None,
     width_mm=None,
     height_mm=None,
     dpi=None,
     module: float = 5.0,
     bar_height: float = 158.0,
 ) -> Image.Image:
-    """ملصق بطاقة المريض: الاسم ورقم الملف والوقت + باركود يحمل رقم الملف والوقت."""
-    code = str(payload or "").strip() or patient_barcode_payload(patient_no, name)
-    return render_label(
-        name=name,
-        patient_no=patient_no,
-        code=code,
-        unit="PATIENT",
-        sample="",
-        center=center,
-        flag="",
-        width_mm=width_mm,
-        height_mm=height_mm,
-        dpi=dpi,
-        module=module,
-        bar_height=bar_height,
-    )
+    """ملصق بيانات المريض: بطاقة نصية موسعة بدون باركود.
+
+    يعرض الاسم ورقم المريض والرقم القومي والسن والنوع والجهة والطبيب
+    وتاريخ آخر تحليل بدل رسم الباركود. (payload/module/bar_height مُبقاة
+    للتوافق مع الاستدعاءات القديمة ولا تُطبع على الملصق.)
+    """
+    if width_mm is None or height_mm is None:
+        width_mm, height_mm = label_size()
+    dpi = dpi or DEFAULT_DPI
+    try:
+        dpi = (int(dpi[0]) or DEFAULT_DPI[0], int(dpi[1]) or DEFAULT_DPI[1])
+    except (TypeError, ValueError, IndexError):
+        dpi = DEFAULT_DPI
+
+    card = Image.new("RGB", (LABEL_W, LABEL_H), "white")
+    draw = ImageDraw.Draw(card)
+    left, right = 24, LABEL_W - 24
+
+    def draw_field(x, y, label, value, size=30, max_w=None):
+        max_w = max_w or (right - x)
+        raw = f"{label}: {str(value or '').strip() or '-'}"
+        text = _shape(raw)
+        font = _fit_font(draw, text, size, max_w, 18)
+        if draw.textlength(text, font=font) > max_w:
+            while len(raw) > 1 and draw.textlength(_shape(raw + "…"), font=font) > max_w:
+                raw = raw[:-1]
+            text = _shape(raw.rstrip() + "…")
+        draw.text((x, y), text, fill="black", font=font, anchor="lm")
+
+    # رأس البطاقة: العنوان وتاريخ/وقت الطباعة
+    draw.text((left, 38), _shape("بيانات المريض"), fill="black",
+              font=_load_font(32), anchor="lm")
+    if hasattr(printed_at, "strftime"):
+        stamp_text = printed_at.strftime("%d/%m/%Y %H:%M")
+    elif str(printed_at or "").strip():
+        stamp_text = str(printed_at).strip()
+    else:
+        stamp_text = datetime.now().strftime("%d/%m/%Y %H:%M")
+    if stamp_text:
+        draw.text((right, 38), stamp_text, fill="black",
+                  font=_load_font(23), anchor="rm")
+    draw.line([(left, 68), (right, 68)], fill="black", width=2)
+
+    # الاسم بعرض البطاقة
+    draw_field(left, 118, "الاسم", name, size=42, max_w=right - left)
+    # رقم المريض والرقم القومي
+    draw_field(left, 186, "رقم المريض", patient_no, size=32, max_w=325)
+    draw_field(372, 186, "الرقم القومي", national_id, size=32, max_w=324)
+    # السن والنوع والجهة/المركز
+    draw_field(left, 250, "السن", age, size=30, max_w=125)
+    draw_field(165, 250, "النوع", sex, size=30, max_w=135)
+    draw_field(325, 250, "الجهة", center, size=30, max_w=371)
+    # الطبيب وتاريخ آخر تحليل
+    draw_field(left, 314, "الطبيب", doctor, size=30, max_w=325)
+    draw_field(372, 314, "آخر تحليل", _format_card_date(last_test_date),
+               size=31, max_w=324)
+    draw.line([(left, 354), (right, 354)], fill="black", width=1)
+
+    # تحويل الملصق إلى عدد نقاط الطابعة المطابق للمقاس المطلوب
+    w = round(float(width_mm) / 25.4 * dpi[0])
+    h = round(float(height_mm) / 25.4 * dpi[1])
+    card = card.resize((max(1, w), max(1, h)), Image.Resampling.LANCZOS)
+    return card.convert("L").point(lambda p: 255 if p > 160 else 0).convert("RGB")
 
 
 # ---------- الرسم ----------

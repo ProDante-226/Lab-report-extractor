@@ -783,5 +783,17 @@
   },
   "defaults_version": 7,
   "db_path": "D:\\Program\\Python 26\\New_Test\\python\\App\\Lab test\\test\\backups\\lab_results-20261212-041418.db",
-  "bg_panel_version": 2
+  "bg_panel_version": 2,
+  "print_header": {
+    "en": [
+      "Arab Republic Of Egypt",
+      "General Authority Of Healthcare",
+      "Aswan Oncology Center"
+    ],
+    "ar": [
+      "جمهورية مصر العربية",
+      "الهيئة العامة للرعاية الصحية",
+      "مركز أورام أسوان"
+    ]
+  }
 }

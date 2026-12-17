@@ -22,7 +22,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
     "Hematology": {
         "single": [
             {
-                "name": "Erythrocyte sedimentation rate (ESR)",
+                "name": "ESR",
                 "type": "single",
                 "requests_count": 79,
                 "reference_range": {
@@ -215,7 +215,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
         ],
         "panel": [
             {
-                "name": "Complete Blood Picture (CBC)",
+                "name": "CBC",
                 "type": "panel",
                 "requests_count": 3788,
                 "reference_range": {
@@ -226,22 +226,22 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                     "declared_count": 31,
                     "subtests": [
                         {
-                            "name": "WBC (White Blood Cells)",
+                            "name": "WBC",
                             "range": "4.0 - 11.0",
                             "unit": "x10^9/L"
                         },
                         {
-                            "name": "RBC (Red Blood Cells)",
+                            "name": "RBC",
                             "range": "M: 4.5 - 6.1 | F: 4.0 - 5.4",
                             "unit": "x10^12/L"
                         },
                         {
-                            "name": "HGB (Hemoglobin)",
+                            "name": "HGB",
                             "range": "M: 13.0 - 17.5 | F: 11.5 - 15.5",
                             "unit": "g/dL"
                         },
                         {
-                            "name": "HCT (Hematocrit)",
+                            "name": "HCT",
                             "range": "M: 40 - 54 | F: 36 - 48",
                             "unit": "%"
                         },
@@ -261,7 +261,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                             "unit": "g/dL"
                         },
                         {
-                            "name": "PLT (Platelets)",
+                            "name": "PLT",
                             "range": "150 - 400",
                             "unit": "x10^9/L"
                         },
@@ -462,7 +462,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "ALT (Alanine transaminase) (SGPT)",
+                "name": "ALT (SGPT)",
                 "type": "single",
                 "requests_count": 2431,
                 "reference_range": {
@@ -472,7 +472,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "AST (Aspartate transaminase) (SGOT)",
+                "name": "AST (SGOT)",
                 "type": "single",
                 "requests_count": 2369,
                 "reference_range": {
@@ -665,7 +665,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Alkaline Phosphatase (ALP)",
+                "name": "ALP",
                 "type": "single",
                 "requests_count": 34,
                 "reference_range": {
@@ -1576,105 +1576,6 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                         {
                             "name": "Na",
                             "range": "136 - 145",
-                            "unit": "mmol/L"
-                        }
-                    ]
-                }
-            },
-            {
-                "name": "ABG Blood Gases",
-                "type": "panel",
-                "requests_count": 291,
-                "reference_range": {
-                    "summary": "تحليل غازات الدم — تقسيمة 17 عنصر",
-                    "unit": "Blood Gases Panel"
-                },
-                "panel_breakdown": {
-                    "declared_count": 17,
-                    "subtests": [
-                        {
-                            "name": "pH",
-                            "range": "7.35 - 7.45",
-                            "unit": "pH units"
-                        },
-                        {
-                            "name": "pCO2",
-                            "range": "Arterial: 35 - 45 | Venous: 41 - 51",
-                            "unit": "mmHg"
-                        },
-                        {
-                            "name": "pO2",
-                            "range": "Arterial: 75 - 100 | Venous: 30 - 40",
-                            "unit": "mmHg"
-                        },
-                        {
-                            "name": "HCO3- (Actual Bicarbonate)",
-                            "range": "22 - 26",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "ABE / SBE (Base Excess)",
-                            "range": "-2.0 to +2.0",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "SBC (Standard Bicarbonate)",
-                            "range": "21 - 25",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "ABG (Actual Base Excess)",
-                            "range": "-3.0 to +3.0",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "sO2% (Oxygen Saturation)",
-                            "range": "Arterial: 95 - 100 | Venous: 60 - 75",
-                            "unit": "%"
-                        },
-                        {
-                            "name": "FO2Hb (Fraction of Oxyhemoglobin)",
-                            "range": "94 - 98",
-                            "unit": "%"
-                        },
-                        {
-                            "name": "FHHb (Fraction of Deoxyhemoglobin)",
-                            "range": "0.0 - 5.0",
-                            "unit": "%"
-                        },
-                        {
-                            "name": "FCOHb (Carboxyhemoglobin)",
-                            "range": "0.5 - 1.5",
-                            "unit": "%"
-                        },
-                        {
-                            "name": "FMetHb (Methemoglobin)",
-                            "range": "0.0 - 1.5",
-                            "unit": "%"
-                        },
-                        {
-                            "name": "ctHb (Total Hemoglobin)",
-                            "range": "M: 13.5 - 17.5 | F: 12.0 - 16.0",
-                            "unit": "g/dL"
-                        },
-                        {
-                            "name": "Anion Gap (AG)",
-                            "range": "8 - 16",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "Na+",
-                            "range": "136 - 145",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "K+",
-                            "range": "3.5 - 5.1",
-                            "unit": "mmol/L"
-                        },
-                        {
-                            "name": "Ca++ / Glucose / Lactate",
-                            "range": "حسب نوع العينة والجهاز",
                             "unit": "mmol/L"
                         }
                     ]
@@ -3214,7 +3115,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Carcino-Embryonic Antigen",
+                "name": "CEA",
                 "type": "single",
                 "requests_count": 216,
                 "reference_range": {
@@ -3223,7 +3124,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Cancer Antigen (CA 199)",
+                "name": "CA 199",
                 "type": "single",
                 "requests_count": 121,
                 "reference_range": {
@@ -3232,7 +3133,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Cancer Antigen (CA 15.3)",
+                "name": "CA 15.3",
                 "type": "single",
                 "requests_count": 118,
                 "reference_range": {
@@ -3268,7 +3169,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Cancer Antigen (CA 125)",
+                "name": "CA 125",
                 "type": "single",
                 "requests_count": 88,
                 "reference_range": {
@@ -3287,7 +3188,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Parathyroid Hormone (PTH)",
+                "name": "PTH",
                 "type": "single",
                 "requests_count": 31,
                 "reference_range": {
@@ -3667,7 +3568,7 @@ LAB_CATALOG: dict[str, dict[str, list[dict[str, Any]]]] = {
                 }
             },
             {
-                "name": "Cancer Antigen (CA 72.4)",
+                "name": "(CA 72.4)",
                 "type": "single",
                 "requests_count": None,
                 "reference_range": {
