@@ -624,6 +624,11 @@ def extract_value(test_name: str, boxes: list[dict], text: str, others=None) -> 
 
 
 def fix_decimal(val: str, ref: str, name: str = "") -> str:
+    """القيمة المقروءة لا تُعدَّل تلقائيًا أبدًا."""
+    return val
+
+
+def suggest_decimal(val: str, ref: str, name: str = "") -> str:
     """النسخة الأصلية: إذا ضاعت النقطة من الرقم (601 بدل 6.01) نختار موضعها الأقرب لمنتصف المدى المرجعي."""
     if not val or "." in val or not ref or canon(name) in NO_DECIMALS:
         return val
@@ -687,6 +692,9 @@ def suspicious_note(name: str, val: str, ref: str) -> str:
                 note += f" ربما القيمة الصحيحة {alt} (رقم 1 زائد من خط الجدول)."
         except ValueError:
             pass
+    guess = suggest_decimal(val, ref, name)
+    if guess != val:
+        note += f" أو ربما فُقدت العلامة العشرية ({guess})."
     return note
 
 

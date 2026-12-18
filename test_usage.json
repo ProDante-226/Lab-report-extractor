@@ -11,10 +11,10 @@
   "erythrocytesedimentationrateesr": 13,
   "serumcreatinine": 22,
   "indirectcoomb’stest": 7,
-  "directcoomb’stest": 8,
-  "reticulocytes": 2,
+  "directcoomb’stest": 9,
+  "reticulocytes": 3,
   "ddimer": 4,
-  "bloodgrouping": 3,
+  "bloodgrouping": 4,
   "plateletfunctiontestsadpcollagenrestocetin": 3,
   "arterialbloodgasabg": 7,
   "serumalbumin": 4,
@@ -37,8 +37,12 @@
   "altsgpt": 4,
   "astsgot": 2,
   "alp": 2,
-  "cbc": 7,
+  "cbc": 15,
   "androstenedioneinserum": 1,
   "rhesusfactorrh": 1,
-  "hivab&hcv&hbsag": 1
+  "hivab&hcv&hbsag": 1,
+  "crossmatchcm": 1,
+  "crossmatching": 1,
+  "esr": 1,
+  "stoolculture&sensitivity": 1
 }

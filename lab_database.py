@@ -13,6 +13,7 @@ import hmac
 import json
 import os
 import sqlite3
+import lab_crypto
 import time
 from datetime import datetime, timedelta
 
@@ -45,6 +46,11 @@ def _protect_text(text: str) -> str:
 def _try_unprotect_text(text: str):
     """محاولة فك نص DPAPI قديم. يرجع (ok, value). لا يرفع استثناء."""
     text = str(text or "")
+    if text.startswith(lab_crypto.PREFIX):
+        try:
+            return True, lab_crypto.decrypt(text)
+        except Exception:
+            return False, text
     if not text.startswith(ENC_PREFIX):
         return True, text
     if win32crypt is None:
@@ -216,6 +222,7 @@ class LabDatabase:
         conn.executescript(_SCHEMA)
         try:
             self._migrate(conn)
+            lab_crypto.check(conn)
             self._protect_existing(conn)
             conn.commit()
         except Exception:
@@ -337,7 +344,7 @@ class LabDatabase:
             "patient": {k: str(patient.get(k, "") or "") for k in PATIENT_FIELDS},
             "tests": [list(row) for row in (tests or [])],
         }
-        return json.dumps(payload, ensure_ascii=False)
+        return lab_crypto.encrypt(json.dumps(payload, ensure_ascii=False))
 
     @staticmethod
     def _unpack_secure(blob: str):

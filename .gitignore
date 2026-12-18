@@ -2,6 +2,7 @@
 build/
 .venv_build/
 dist/
+labsync.key/
 img/
 lab_results/
 test/
@@ -20,3 +21,4 @@ auto_register_folder.json
 LabSync-Portable.zip
 installer/
 LabSync-Setup.exe
+labsync.key

@@ -37,7 +37,7 @@ if errorlevel 1 (
 )
 
 rem ---------- Python syntax check (fail early instead of shipping broken code) ----------
-"%PY%" -m py_compile app.py lab_database.py lab_values.py lab_ocr.py tests_library.py lab_catalog.py lab_barcode.py lab_barcode_ui.py
+"%PY%" -m py_compile app.py lab_database.py lab_values.py lab_ocr.py tests_library.py lab_catalog.py lab_barcode.py lab_barcode_ui.py lab_names.py tests_catalog.py qc_module.py lab_crypto.py qc_extra.py
 if errorlevel 1 (
   echo [ERROR] Python syntax check failed. Fix the file above and run build.bat again.
   pause & exit /b 1
@@ -55,6 +55,7 @@ if exist dist\LabSync\label_settings.json copy /y dist\LabSync\label_settings.js
 if exist dist\LabSync\test_usage.json copy /y dist\LabSync\test_usage.json "%KEEP%\" >nul
 if exist dist\LabSync\easyocr_models xcopy /e /i /y /q dist\LabSync\easyocr_models "%KEEP%\easyocr_models" >nul
 
+for %%F in (qc.db labsync.key) do if exist dist\LabSync\%%F copy /y dist\LabSync\%%F "%KEEP%\" >nul
 rmdir /s /q build dist 2>nul
 
 rem ---------- build ----------
@@ -107,6 +108,7 @@ if exist build_sync_config.py (
   if errorlevel 1 echo [WARN] Could not sync db_path into the packaged config.
 )
 
+for %%F in (qc.db labsync.key) do if exist "%KEEP%\%%F" copy /y "%KEEP%\%%F" dist\LabSync\ >nul
 rem optional files
 if exist PORTABLE_README.txt copy /y PORTABLE_README.txt dist\LabSync\README-PORTABLE.txt >nul
 if exist logo.png copy /y logo.png dist\LabSync\ >nul

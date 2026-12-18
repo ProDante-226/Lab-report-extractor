@@ -8,6 +8,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from logging.handlers import RotatingFileHandler
@@ -44,6 +45,7 @@ except ImportError:
     HAS_WIN32_PRINT = False
 
 from lab_database import LabDatabase
+import qc_module
 from lab_ocr import (
     LOW_CONFIDENCE,
     build_candidate_names,
@@ -155,7 +157,7 @@ DEFAULT_DB_FILE = os.path.join(BASE_DIR, "lab_results.db")
 
 # اسم البرنامج وإصداره (يظهران في عنوان النافذة والواجهة وسجل التشغيل)
 APP_NAME = "LabSync"
-APP_VERSION = "1.33"
+APP_VERSION = "1.34"
 
 # ============================================================
 # سجل الأخطاء إلى ملف (مهم في نسخة exe بدون نافذة أوامر)
@@ -284,6 +286,10 @@ BACKUP_KEEP = 72
 AUTO_SCAN_INTERVAL_MS = 5 * 60 * 1000
 # أول فحص بعد الإقلاع (ثم يتكرر كل 5 دقائق)، ويُعاد جدولته بعد تسجيل دخول المدير
 AUTO_SCAN_FIRST_MS = 60 * 1000
+# مراقبة المجلد: فحص خفيف كل بضع ثوانٍ، وعند ظهور ملف جديد يبدأ المسح والمطابقة فورًا
+AUTO_WATCH_MS = 5 * 1000
+# نافذة متحركة: الملفات الأقدم من هذا العدد من الساعات (من الآن) لا تُقرأ ولا تُطابَق
+AUTO_RECENT_HOURS = 24
 
 
 def _is_remote_path(path: str) -> bool:
@@ -1357,6 +1363,7 @@ class ReportCanvas(canvas.Canvas):
 
 
 def generate_cbc_pdf(output_path: str, data: dict, template_title: str, test_rows: list[tuple[str, str, str, str]]):
+    qc_module.warn_open_violations([row[0] for row in test_rows])
     register_pdf_fonts()
     width, height = A4
     margin_x = 14 * mm
@@ -4672,6 +4679,7 @@ class CBCApp(ctk.CTk):
         self.geometry("1060x900")
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
+        ctk.ThemeManager.theme["CTkFont"]["family"] = UI_FONT  # كل الأزرار والتبويبات والنصوص بخط يدعم العربية
 
         # customtkinter يستبدل الأيقونة بعد إنشاء النافذة، لذلك نضبطها بعد تأخير بسيط
         try:
@@ -4788,6 +4796,7 @@ class CBCApp(ctk.CTk):
         self.auto_register_folder = load_auto_register_folder()
         self._show_auto_register_folder()
         self._schedule_auto_scan(AUTO_SCAN_FIRST_MS)
+        self._start_auto_watch()
 
         # البرنامج يفتح بحجمه الطبيعي المحفوظ (1060×900) دون تكبير تلقائي،
         # حتى لا ترتجف النافذة بين الحجم الصغير والمكبّر عند بدء التشغيل.
@@ -5011,6 +5020,10 @@ class CBCApp(ctk.CTk):
             self._after_backup(
                 lambda exc=exc: self.log(f"تعذر إنشاء نسخة احتياطية للمكتبة: {exc}")
             )
+        try:
+            qc_module.backup(self.db.db_path, local_dir)
+        except Exception as exc:
+            self._after_backup(lambda exc=exc: self.log(f"تعذر نسخ بيانات الجودة: {exc}"))
         # 2) نسخة ساعية لقاعدة البيانات داخل مجلد البرنامج
         try:
             try:
@@ -5023,7 +5036,7 @@ class CBCApp(ctk.CTk):
                     path = self.db.auto_backup_standalone(keep=BACKUP_KEEP)
                 except Exception as fallback_exc:
                     self._after_backup(
-                        lambda: self.log(f"تعذر إنشاء النسخة الاحتياطية الساعية: {exc} / {fallback_exc}")
+                        lambda exc=exc, fallback_exc=fallback_exc: self.log(f"تعذر إنشاء النسخة الاحتياطية الساعية: {exc} / {fallback_exc}")
                     )
                     return
                 if path:
@@ -5253,7 +5266,7 @@ class CBCApp(ctk.CTk):
             img_frame, text=T("استعراض الصورة"), width=125, font=F(12), fg_color="#1E6F50",
             hover_color="#15523B", command=self.open_image_preview,
         ).grid(row=0, column=3, padx=(4, 10), pady=8)
-        # يظهر فقط لحساب المدير (يُدار من _refresh_auto_register_button)
+        # يظهر لكل حساب مسجَّل الدخول (يُدار من _refresh_auto_register_button)
         self.auto_register_btn = ctk.CTkButton(
             img_frame, text=T("التسجيل التلقائي"), width=135, font=F(12),
             fg_color="#6A3D9A", hover_color="#4E2A75",
@@ -5460,7 +5473,7 @@ class CBCApp(ctk.CTk):
 
         # بناء الصفحتين الجديدتين بعد اكتمال حقول صفحة تسجيل النتائج (لمزامنة بيانات المريض)
         self._build_registration_tab()
-        self._build_quality_tab()
+        qc_module.attach(self, T, shape_ar)
 
     # ---------- دورة العينة والمريض: تسجيل بيانات المريض ----------
     def _home_patient_entries(self) -> dict:
@@ -7450,7 +7463,7 @@ class CBCApp(ctk.CTk):
             f"بدء إدخال نتائج طلب '{self.order_group_names.get(gid, '')}' (سجل رقم {rid})."
         )
 
-    # ---------- التسجيل التلقائي من ملفات الأجهزة النصية (للمدير فقط) ----------
+    # ---------- التسجيل التلقائي من ملفات الأجهزة النصية (لكل الحسابات) ----------
     @staticmethod
     def _clean_patient_key(value: str) -> str:
         return str(value or "").strip().strip(".,:;-_/").casefold()
@@ -7500,11 +7513,19 @@ class CBCApp(ctk.CTk):
                 return key
 
         # تطابق متسامح مع الفواصل فقط (P-12 = P12)، وبشرط تطابق الرقم كاملًا
-        norm_map: dict = {}
-        for known in known_keys:
-            norm = self._norm_patient_key(known)
-            if len(norm) >= 2:
-                norm_map.setdefault(norm, set()).add(known)
+        cache = self.__dict__.setdefault("_norm_map_cache", {})
+        cached = cache.get(id(known_keys))
+        if cached is not None and cached[0] is known_keys:
+            norm_map = cached[1]  # نفس مجموعة الأرقام في هذا الفحص: لا نعيد بناء الخريطة لكل ملف
+        else:
+            norm_map: dict = {}
+            for known in known_keys:
+                norm = self._norm_patient_key(known)
+                if len(norm) >= 2:
+                    norm_map.setdefault(norm, set()).add(known)
+            if len(cache) > 8:
+                cache.clear()
+            cache[id(known_keys)] = (known_keys, norm_map)
         for candidate in candidates:
             norm = self._norm_patient_key(candidate)
             matches = norm_map.get(norm) if len(norm) >= 2 else None
@@ -7535,6 +7556,10 @@ class CBCApp(ctk.CTk):
         """السجلات المكتملة التي يطابق رقمها أي قيمة (مع تسامح الفواصل)."""
         found = []
         norm_index = None
+        icache = self.__dict__.setdefault("_norm_index_cache", {})
+        cached = icache.get(id(index))
+        if cached is not None and cached[0] is index:
+            norm_index = cached[1]  # نفس الفهرس في هذا الفحص: لا نعيد بناءه لكل ملف
         for value in values or []:
             key = self._clean_patient_key(value)
             if not key:
@@ -7551,6 +7576,9 @@ class CBCApp(ctk.CTk):
                     known_norm = self._norm_patient_key(known)
                     if len(known_norm) >= 2:
                         norm_index.setdefault(known_norm, []).extend(recs)
+                if len(icache) > 8:
+                    icache.clear()
+                icache[id(index)] = (index, norm_index)
             found.extend(norm_index.get(norm, []))
         seen, unique = set(), []
         for rec in found:
@@ -7656,13 +7684,6 @@ class CBCApp(ctk.CTk):
         """فحص مجلد ملفات TXT في الخلفية، ثم حفظ النتائج بعد تأكيد المدير.
         يُحفظ المجلد ويُفحص تلقائيًا كل 5 دقائق، ولا يتجمد البرنامج أثناء الفحص."""
         user = self.current_user or {}
-        if (user.get("role") or "").lower() != "admin":
-            messagebox.showwarning(
-                T("التسجيل التلقائي"),
-                T("هذه العملية متاحة لحساب المدير فقط."),
-                parent=self,
-            )
-            return
         if not self._require_login():
             return
         if getattr(self, "_auto_scan_running", False):
@@ -7733,13 +7754,16 @@ class CBCApp(ctk.CTk):
     def _scan_folder_infos(self, folder: str) -> list:
         """ملفات TXT مع الحجم ووقت التعديل في قراءة واحدة، الأحدث أولًا."""
         infos = []
+        cutoff_ns = int((time.time() - AUTO_RECENT_HOURS * 3600) * 1_000_000_000)
         for entry in os.scandir(folder):
             try:
-                if not entry.is_file() or not entry.name.lower().endswith(".txt"):
+                if not entry.name.lower().endswith(".txt") or not entry.is_file():
                     continue
                 stat = entry.stat()
             except OSError:
                 continue
+            if max(stat.st_mtime_ns, stat.st_ctime_ns) < cutoff_ns:
+                continue  # أقدم من 24 ساعة (تعديلًا وإنشاءً): لا يُقرأ ولا يُخزَّن
             infos.append((entry.path, int(stat.st_size), int(stat.st_mtime_ns)))
         infos.sort(key=lambda item: item[2], reverse=True)
         return infos
@@ -8356,6 +8380,64 @@ class CBCApp(ctk.CTk):
         return plans, skipped, ""
 
     # ---------- الحفظ التلقائي الدوري كل 5 دقائق ----------
+    def _start_auto_watch(self):
+        """خيط خفيف يراقب مجلد النتائج: ملف جديد أو معدَّل يشغّل المسح نفسه فورًا بدل انتظار الخمس دقائق."""
+        thread = getattr(self, "_auto_watch_thread", None)
+        if thread is not None and thread.is_alive():
+            return
+        self._auto_watch_thread = threading.Thread(
+            target=self._auto_watch_loop, name="labsync-auto-watch", daemon=True
+        )
+        self._auto_watch_hit = False
+        self._auto_watch_thread.start()
+        self.after(2000, self._auto_watch_tick)
+
+    def _auto_watch_loop(self):
+        last_folder, last_seen, pending = "", None, False
+        while not getattr(self, "_closing", False):
+            time.sleep(AUTO_WATCH_MS / 1000)
+            try:
+                user = self.current_user or {}
+                folder = str(getattr(self, "auto_register_folder", "") or "").strip()
+                if not user or not folder or not os.path.isdir(folder):
+                    last_folder, last_seen, pending = "", None, False
+                    continue
+                seen = tuple(self._scan_folder_infos(folder))
+                if folder != last_folder:
+                    # أول قراءة لهذا المجلد: الفحص الدوري يتولاها، نحفظ الحالة فقط
+                    last_folder, last_seen, pending = folder, seen, False
+                    continue
+                if seen != last_seen:
+                    # تغيّر شيء: ننتظر دورة واحدة حتى ينتهي الجهاز من كتابة الملف
+                    last_seen, pending = seen, True
+                    continue
+                if pending and not getattr(self, "_auto_scan_running", False) \
+                        and not getattr(self, "_extracting", False):
+                    pending = False
+                    self._auto_watch_hit = True
+            except Exception as exc:
+                self._auto_watch_error = str(exc)
+
+    def _auto_watch_tick(self):
+        """يعمل في خيط الواجهة: إذا رفع المراقب علامة ملف جديد يبدأ المسح والمطابقة فورًا."""
+        if getattr(self, "_closing", False):
+            return
+        try:
+            if getattr(self, "_auto_watch_hit", False) \
+                    and not getattr(self, "_auto_scan_running", False) \
+                    and not getattr(self, "_extracting", False):
+                self._auto_watch_hit = False
+                self.log("مراقبة المجلد: تم اكتشاف ملف جديد، جارٍ المطابقة...")
+                self._auto_scan_signature = None   # نضمن إعادة الحساب حتى لو لم تتغير البصمة
+                self._run_periodic_auto_register()
+        except Exception:
+            LOGGER.exception("Auto-watch tick failed")
+        finally:
+            try:
+                self.after(2000, self._auto_watch_tick)
+            except Exception:
+                pass
+
     def _schedule_auto_scan(self, delay_ms: int = AUTO_SCAN_INTERVAL_MS):
         """جدولة البحث الدوري في مجلد التسجيل التلقائي."""
         if getattr(self, "_auto_scan_job", None) is not None:
@@ -8382,7 +8464,7 @@ class CBCApp(ctk.CTk):
         if getattr(self, "_closing", False):
             return
         user = self.current_user or {}
-        if (user.get("role") or "").lower() != "admin":
+        if not user:
             return
         folder = str(getattr(self, "auto_register_folder", "") or "").strip()
         if not folder or not os.path.isdir(folder):
@@ -10339,7 +10421,6 @@ class CBCApp(ctk.CTk):
         try:
             if (
                 user
-                and (user.get("role") or "").lower() == "admin"
                 and getattr(self, "auto_register_folder", "")
             ):
                 self._schedule_auto_scan(5000)
@@ -10354,13 +10435,13 @@ class CBCApp(ctk.CTk):
                 pass
 
     def _refresh_auto_register_button(self):
-        """إظهار زر التسجيل التلقائي للمدير فقط."""
+        """إظهار زر التسجيل التلقائي لكل حساب مسجَّل الدخول."""
         btn = getattr(self, "auto_register_btn", None)
         if btn is None:
             return
         try:
             user = self.current_user or {}
-            if (user.get("role") or "").lower() == "admin":
+            if user:
                 btn.grid()
             else:
                 btn.grid_remove()
